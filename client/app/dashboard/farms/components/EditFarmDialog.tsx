@@ -9,7 +9,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { FarmForm } from "./FarmForm";
-import { useUpdateFarm } from "../hooks/useFarms";
+import { useUpdateFarm } from "../../../../lib/hooks/useFarms";
 import type { Farm, FarmFormData } from "../types";
 
 interface EditFarmDialogProps {
@@ -18,7 +18,11 @@ interface EditFarmDialogProps {
   onOpenChange: (open: boolean) => void;
 }
 
-export function EditFarmDialog({ farm, open, onOpenChange }: EditFarmDialogProps) {
+export function EditFarmDialog({
+  farm,
+  open,
+  onOpenChange,
+}: EditFarmDialogProps) {
   const updateFarm = useUpdateFarm();
 
   const handleSubmit = async (data: FarmFormData) => {

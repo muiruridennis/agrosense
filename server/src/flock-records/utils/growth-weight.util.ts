@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { GrowthRecordDto } from '../dtos/growth-record.dto';
+import { GrowthRecordDto } from '../dto/growth-record.dto';
 
 /**
  * Resolves either input mode down to the raw averageWeightKg the entity

@@ -3,16 +3,12 @@
 /**
  * Insight Module - Type Definitions
  *
- * The Insight layer is responsible for DESCRIBING what the data shows.
- * It does NOT make recommendations or decisions.
- *
- * An Insight answers: "What does the data show?"
- * A Recommendation answers: "What should the farmer do?"
- *
- * These are separate concerns.
+ * The Insight layer DESCRIBES what the data shows. Recommendations are a
+ * separate concern. (`suggestedFocus` is a pointer to where to look, not
+ * a decision.)
  */
 
-// ─── ENUMS ────────────────────────────────────────────────────────────────────
+// ─── ENUMS ────────────────────────────────────────────────────────────────
 
 export enum InsightCategory {
   PRODUCTION = 'production',
@@ -27,11 +23,11 @@ export enum InsightCategory {
 }
 
 export enum InsightSeverity {
-  INFO = 'info', // Informational, no action needed
-  LOW = 'low', // Monitor, no immediate action
-  MEDIUM = 'medium', // Action recommended
-  HIGH = 'high', // Action required soon
-  CRITICAL = 'critical', // Immediate action required
+  INFO = 'info',
+  LOW = 'low',
+  MEDIUM = 'medium',
+  HIGH = 'high',
+  CRITICAL = 'critical',
 }
 
 export enum InsightStatus {
@@ -41,128 +37,120 @@ export enum InsightStatus {
   DISMISSED = 'dismissed',
 }
 
-// ─── INTERFACES ──────────────────────────────────────────────────────────────
+export const SEVERITY_RANK: Record<InsightSeverity, number> = {
+  [InsightSeverity.INFO]: 0,
+  [InsightSeverity.LOW]: 1,
+  [InsightSeverity.MEDIUM]: 2,
+  [InsightSeverity.HIGH]: 3,
+  [InsightSeverity.CRITICAL]: 4,
+};
 
-export interface InsightData {
-  /** The actual measured value */
-  actual: number | string;
+// ─── INSIGHT ──────────────────────────────────────────────────────────────
 
-  /** The expected or target value */
-  expected?: number | string;
-
-  /** Optional range for benchmarked expectations */
-  expectedRange?: {
-    min: number;
-    max: number;
-  };
-
-  /** Optional display-friendly expected format */
-  expectedDisplay?: string;
-
-  /** Unit of measurement (%, kg, g/bird, etc.) */
-  unit?: string;
-
-  /** Previous value for trend comparison */
-  previous?: number | string;
-
-  /** Percent change from previous value */
-  percentChange?: number;
-
-  /** The date of the data point */
-  dataDate?: Date | string;
-}
+/**
+ * What an insight is ABOUT.
+ *  reading:  one recorded value (e.g. a zero)
+ *  pattern:  behaviour over time or against a reference
+ *  data:     the records themselves have a gap (e.g. they stopped)
+ *  quality:  the records look untrustworthy (e.g. copy-pasted)
+ */
+export type InsightKind = 'reading' | 'pattern' | 'data' | 'quality';
 
 export interface InsightContext {
-  /** Flock breed */
   breed?: string;
-
-  /** Flock age in days */
   age?: number;
-
-  /** Flock stage (placed, growing, laying_peak, etc.) */
   stage?: string;
-
-  /** Flock type (layers, broilers, kienyeji, breeders) */
   type?: string;
-
-  /** Date of placement */
   placementDate?: Date;
-
-  /** Farm ID */
   farmId?: string;
-
-  /** House ID */
   houseId?: string;
+  flockId?: string;
+  flockName?: string;
+}
+
+export interface ActingUser {
+  id: string;
+  fullName: string | null;
 }
 
 export interface Insight {
-  /** Unique identifier (can be generated) */
-  id: string;
-
-  /** Category of the insight */
+  /** Stable identity of the "subject" (flock + kind + metrics). */
+  id: string; // = fingerprint
+  fingerprint: string;
+  ruleId: string;
+  kind: InsightKind;
   category: InsightCategory;
-
-  /** Severity level */
   severity: InsightSeverity;
-
-  /** Current status */
   status: InsightStatus;
 
-  /** Short, descriptive title */
   title: string;
-
-  /** Detailed description of what the data shows */
   description: string;
+  interpretation?: string;
+  suggestedFocus?: string;
 
-  /** The actual data behind the insight */
-  data: InsightData;
+  evidenceStrength: 'strong' | 'moderate' | 'weak';
 
-  /** Context about the flock */
+  /**
+   * Rule-specific structured data. Convention: every key ending in `Pct`
+   * is a SIGNED FRACTION (0.1 = 10%), never a percentage number.
+   */
+  data: Record<string, unknown>;
   context: InsightContext;
 
-  /** When the insight was generated */
+  /** When the signals behind this insight were generated. */
   timestamp: Date;
-
-  /** When the data was recorded (if different from timestamp) */
-  dataTimestamp?: Date;
-
-  /** Whether this insight is actionable (requires action) */
+  /**
+   * Date of the newest record behind the PRIMARY signal (UTC). Not when
+   * the insight was computed: for a stale-records insight this is the
+   * last time anyone recorded anything. Null when unknown.
+   */
+  dataThrough: Date | null;
+  /** True while the insight is open (no action in force). */
   isActionable: boolean;
 
-  /** Source of the insight (which metric triggered it) */
-  sourceMetric?: string;
-
-  /** Confidence level (0-100) - how certain is this insight */
-  confidence?: number;
-
-  /** Additional metadata */
-  metadata?: Record<string, unknown>;
+  actionTakenAt?: Date;
+  actionTakenBy?: ActingUser;
+  actionNote?: string;
 }
 
-// ─── INSIGHT COLLECTION ─────────────────────────────────────────────────────
-
-export interface InsightCollection {
-  /** All insights for the flock */
+/**
+ * Result of evaluating one flock. Insights are exceptions, so on their
+ * own they cannot distinguish "healthy" from "never evaluated". This can.
+ */
+export interface FlockEvaluation {
   insights: Insight[];
+  /** Categories that had a usable signal. Absent = no data, not healthy. */
+  evaluatedCategories: InsightCategory[];
+  /** Too little history to say anything; insights is empty by design. */
+  insufficientHistory: boolean;
+  /** Number of daily/summary records used by the insight extractor. */
+  recordsLogged: number;
+}
 
-  /** Summary counts by severity */
+/** @deprecated Not used by the engine. Kept so existing imports compile. */
+export interface InsightData {
+  actual: number | string;
+  expected?: number | string;
+  expectedRange?: { min: number; max: number };
+  expectedDisplay?: string;
+  unit?: string;
+  previous?: number | string;
+  percentChange?: number;
+  dataDate?: Date | string;
+}
+
+/** @deprecated Not used by the engine. Kept so existing imports compile. */
+export interface InsightCollection {
+  insights: Insight[];
   summary: {
     total: number;
     bySeverity: Record<InsightSeverity, number>;
     byCategory: Record<InsightCategory, number>;
     actionable: number;
   };
-
-  /** The highest severity insight */
   highestSeverity: InsightSeverity | null;
-
-  /** When the collection was generated */
   generatedAt: Date;
-
-  /** Flock ID this collection belongs to */
   flockId: string;
-
-  /** Data freshness */
   dataFreshness: {
     daysSinceLastRecord: number;
     hasTodayRecord: boolean;
@@ -170,100 +158,64 @@ export interface InsightCollection {
   };
 }
 
-// ─── BENCHMARK TYPES ────────────────────────────────────────────────────────
+// ─── BENCHMARK TYPES ──────────────────────────────────────────────────────
 
 export interface ProductionBenchmarks {
-  /** Peak production rate (%) */
   peak: number;
-
-  /** Good production rate (%) */
   good: number;
-
-  /** Minimum acceptable production rate (%) */
   minimum: number;
-
-  /** Production drop threshold (%) */
   dropThreshold: number;
 }
 
 export interface FeedBenchmarks {
-  /** Minimum feed intake (g/bird/day) */
   min: number;
-
-  /** Maximum feed intake (g/bird/day) */
   max: number;
-
-  /** Target feed intake (g/bird/day) */
   target: number;
 }
 
 export interface HealthBenchmarks {
-  /** Maximum acceptable mortality (%) */
   mortalityThreshold: number;
-
-  /** Maximum acceptable culling (%) */
   cullingThreshold: number;
-
-  /** Mortality spike threshold (x times baseline) */
   mortalitySpikeThreshold: number;
-
-  /** Sick bird threshold (count) */
   sickBirdThreshold: number;
 }
 
 export interface GrowthBenchmarks {
-  /** Minimum weight (kg) at age */
   minWeight: number;
-
-  /** Maximum weight (kg) at age */
   maxWeight: number;
-
-  /** Target weight (kg) at age */
   targetWeight: number;
-
-  /** Minimum daily gain (kg/day) */
   minDailyGain: number;
-
-  /** Uniformity target (%) */
   uniformityTarget: number;
 }
 
 export interface WaterBenchmarks {
-  /** Minimum water intake (litres/bird/day) */
   min: number;
-
-  /** Maximum water intake (litres/bird/day) */
   max: number;
-
-  /** Water to feed ratio minimum */
   waterToFeedRatioMin: number;
-
-  /** Water to feed ratio maximum */
   waterToFeedRatioMax: number;
 }
 
 export interface FlockBenchmarks {
-  /** Production benchmarks */
   production: ProductionBenchmarks;
-
-  /** Feed benchmarks */
   feed: FeedBenchmarks;
-
-  /** Health benchmarks */
   health: HealthBenchmarks;
-
-  /** Growth benchmarks */
   growth: GrowthBenchmarks;
-
-  /** Water benchmarks */
   water: WaterBenchmarks;
-
-  /** Benchmark version */
   version: string;
-
-  /** Date these benchmarks were set */
   effectiveDate: Date;
-
-  /** Whether these benchmarks are the defaults or customized */
   isCustom: boolean;
 }
+export const RULE_ID = {
+  ZERO_ANOMALY: 'R1-zero-anomaly',
+  THRESHOLD_CROSSING: 'R2-threshold-crossing',
+  SUSTAINED_DEVIATION: 'R3-sustained-deviation',
+  CORRELATED_DEVIATION: 'R4-correlated-deviation',
+  RATE_OF_CHANGE: 'R5-rate-of-change',
+  STALE_RECORDS: 'R6-stale-records',
+  STILL_OUTSIDE_RANGE: 'R7-still-outside-range',
+  WEEKLY_PRODUCTION_DROP: 'R8-weekly-production-drop',
+  GROWTH_OFF_CURVE: 'R9-growth-off-curve',
+  REPEATED_VALUES: 'R10-repeated-values',
+} as const;
+
+export type RuleId = (typeof RULE_ID)[keyof typeof RULE_ID];

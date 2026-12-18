@@ -110,12 +110,14 @@ export interface RecommendationEvidence {
   insightId?: string;
 
   /** Supporting data points */
-  dataPoints: Array<{
+   dataPoints: {
     metric: string;
-    value: number | string;
-    threshold: number | string;
-    comparison: 'above' | 'below' | 'equal' | 'within';
-  }>;
+    /** Null when the rule did not report a numeric observation. */
+    value: string | number | null;
+    /** Null when the rule did not report a comparable reference. */
+    threshold: string | number | null;
+    comparison: 'equal' | 'above' | 'below' | 'within' | 'unknown';
+  }[];
 
   /** Confidence level (0-100) */
   confidence: number;

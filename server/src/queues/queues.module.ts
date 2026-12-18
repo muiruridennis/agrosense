@@ -14,7 +14,6 @@ import { NotificationPreference } from '../notifications/entities/notification-p
 
 // Processors
 import { DailyAdvisoryProcessor } from './processors/daily-advisory.processor';
-import { PricingActivationProcessor } from './processors/pricing-activation.processor';
 import { NotificationsProcessor } from './processors/notifications.processor';
 
 // Scheduler
@@ -68,7 +67,6 @@ import { PushModule } from '../push/push.module';
     // ✅ All processors
     NotificationsProcessor,  //
     DailyAdvisoryProcessor,
-    PricingActivationProcessor,
 
     // Scheduler
     JobsScheduler,

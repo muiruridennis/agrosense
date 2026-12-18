@@ -4,6 +4,7 @@ import axios, {
   AxiosInstance,
   AxiosError,
   AxiosResponse,
+  AxiosRequestConfig,
   InternalAxiosRequestConfig,
   isAxiosError,
 } from "axios";
@@ -194,8 +195,19 @@ class ApiClient {
 
   // ── Typed request methods ─────────────────────────────────────────────────
 
-  async get<T>(url: string, params?: Record<string, unknown>) {
-    const res = await this.http.get<ApiSuccess<T>>(url, { params });
+  async get<T>(
+    url: string,
+    params?: Record<string, unknown>,
+    config?: AxiosRequestConfig,
+  ) {
+    const queryParams =
+      params && "params" in params
+        ? (params.params as Record<string, unknown>)
+        : params;
+    const res = await this.http.get<T>(url, {
+      ...(config ?? {}),
+      params: queryParams ?? config?.params,
+    });
     return res.data;
   }
 

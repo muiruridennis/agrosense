@@ -2,8 +2,8 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useFarms } from "@/lib/hooks/useDashboard";
 import { FarmMemberRole, FarmWithRole } from "@/types";
+import { useFarms } from "@/lib/hooks/useFarms";
 
 const SELECTED_FARM_KEY = ["selected-farm"] as const;
 const STORAGE_KEY = "agrosense-selected-farm";

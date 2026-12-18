@@ -26,7 +26,9 @@ import { EmailVerificationModule } from '../email-verification/email-verificatio
       useFactory: (configService: ConfigService) => ({
         secret: configService.get<string>('JWT_ACCESS_SECRET'),
         signOptions: {
-          expiresIn: 15 * 60 * 1000, // 15 minutes in milliseconds
+          // A bare number is SECONDS to jsonwebtoken: 15 * 60 * 1000 was ~10 days.
+          // AuthService passes its own expiry per token; this is the safe default.
+          expiresIn: '15m',
         },
       }),
     }),

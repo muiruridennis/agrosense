@@ -24,6 +24,7 @@ export class CreatePoultryHouseDto {
   @IsEnum(HouseType)
   houseType!: HouseType;
 
+  @IsOptional()
   @IsEnum(HousingSystem)
   housingSystem!: HousingSystem;
 

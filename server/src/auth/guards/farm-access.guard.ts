@@ -1,5 +1,6 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { FarmMembersService } from '../../farm-members/farm-members.service';
+import { resolveFarmMember } from '../utils/farm-guard.util';
 
 @Injectable()
 export class FarmAccessGuard implements CanActivate {
@@ -7,18 +8,9 @@ export class FarmAccessGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
-    const user = request.user;
-    const farmId = request.params.farmId || request.body.farmId;
-
-    if (!user || !farmId) {
-      return false;
-    }
-
-    try {
-      await this.farmMembersService.verifyAccess(user.id, farmId);
-      return true;
-    } catch {
-      return false;
-    }
+    // Errors propagate on purpose: a real DB failure must not look like "not a
+    // member", and verifyAccess already throws a specific 403 when access is denied.
+    const member = await resolveFarmMember(request, this.farmMembersService);
+    return member !== null;
   }
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useWeather } from "@/lib/hooks/useDashboard";
+// import { useWeather } from "@/lib/hooks/useDashboard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Cloud, CloudRain, Sun, Wind, Droplets, Thermometer } from "lucide-react";

@@ -1,3 +1,4 @@
+import { FARM_TIMEZONE } from './inventory/utils/inventory.utils';
 import { Module } from '@nestjs/common';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
@@ -23,7 +24,6 @@ import { AdvisorModule } from './advisor/advisor.module';
 import { FarmMembersModule } from './farm-members/farm-members.module';
 import { InventoryModule } from './inventory/inventory.module';
 import { FinanceModule } from './finance/finance.module';
-import { IntegrationsModule } from './integrations/integrations.module';
 import { PricingModule } from './pricing/pricing.module';
 import { SmsModule } from './sms/sms.module';
 import { EmailModule } from './email/email.module';
@@ -42,6 +42,13 @@ import { MedicationModule } from './medication/medication.module';
 import { VaccinationModule } from './vaccination/vaccination.module';
 import { SchedulerModule } from './scheduler/scheduler.module';
 import { parseRedisUrl } from './common/redis-url.util';
+import { PortfolioModule } from './portfolio/portfolio.module';
+import { FarmFlockPerformanceModule } from './farm-flock-performance/farm-flock-performance.module';
+import { SettingsModule } from './settings/settings.module';
+import { AccountNotDeletingGuard } from './auth/guards/account-not-deleting.guard';
+import { PhoneVerificationModule } from './phone-verification/phone-verification.module';
+import { SalesModule } from './sales/sales.module';
+import { DispatchModule } from './dispatch/dispatch.module';
 
 @Module({
   imports: [
@@ -100,7 +107,8 @@ import { parseRedisUrl } from './common/redis-url.util';
         JWT_VERIFICATION_TOKEN_EXPIRATION_TIME: Joi.number().required(),
         PASSWORD_RESET_TOKEN_EXPIRATION_MINUTES: Joi.number(),
         THROTTLE_LIMIT: Joi.number().default(100),
-
+        FARM_TIMEZONE: Joi.string().default('Africa/Nairobi'),
+        HEALTH_ALERTS_MODE: Joi.string().required(),
       }),
     }),
 
@@ -187,7 +195,6 @@ import { parseRedisUrl } from './common/redis-url.util';
     InventoryModule,
     FinanceModule,
     FarmMembersModule,
-    IntegrationsModule,
     PricingModule,
 
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -214,14 +221,18 @@ import { parseRedisUrl } from './common/redis-url.util';
     MedicationModule,
     VaccinationModule,
     SchedulerModule,
+    PortfolioModule,
+    FarmFlockPerformanceModule,
+    SettingsModule,
+    PhoneVerificationModule,
+    DispatchModule,
+    SalesModule,
   ],
   controllers: [AppController],
   providers: [
     AppService,
-    {
-      provide: APP_GUARD,
-      useClass: ThrottlerGuard,
-    },
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    { provide: APP_GUARD, useClass: AccountNotDeletingGuard },
   ],
 })
 export class AppModule {}

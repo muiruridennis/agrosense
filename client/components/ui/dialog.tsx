@@ -39,7 +39,12 @@ function DialogOverlay({
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-black/10 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        // Light: tinted slate, decent dimming
+        "fixed inset-0 isolate z-50 bg-[rgba(15,23,42,0.55)] duration-100",
+        // Dark: deeper dimming
+        "dark:bg-[rgba(0,0,0,0.78)]",
+        "supports-backdrop-filter:backdrop-blur-[6px] dark:supports-backdrop-filter:backdrop-blur-[8px]",
+        "data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
         className,
       )}
       {...props}
@@ -61,7 +66,25 @@ function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl p-4 text-sm duration-100 outline-none sm:max-w-sm",
+
+          // ── Surface: your elevated token, not a hardcoded color ──
+          "bg-background-elevated text-foreground",
+
+          // ── Border: visible in BOTH modes ──
+          // Light: slate-300 border + hairline ring
+          "border border-[#CBD5E1] ring-1 ring-[rgba(15,23,42,0.04)]",
+          // Dark: slate-700 border + subtle rim
+          "dark:border-[#334155] dark:ring-[rgba(255,255,255,0.02)]",
+
+          // ── Shadows: layered, tinted (light) / rimmed (dark) ──
+          "shadow-[0_8px_20px_-8px_rgba(15,23,42,0.12),0_24px_64px_-12px_rgba(15,23,42,0.22)]",
+          "dark:shadow-[inset_0_1px_0_0_rgba(255,255,255,0.08),0_8px_20px_-8px_rgba(0,0,0,0.45),0_24px_64px_-12px_rgba(0,0,0,0.55)]",
+
+          // ── Animations ──
+          "data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95",
+          "data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+
           className,
         )}
         {...props}

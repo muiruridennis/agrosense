@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { EntityManager, Repository } from 'typeorm';
+import { EntityManager, In, Repository } from 'typeorm';
 import { PoultryHouse } from './entities/poultry-house.entity';
 import { DEFAULT_MINIMUM_REST_DAYS, HouseStatus } from './enums';
 import {
@@ -128,6 +128,13 @@ export class PoultryHousesService {
     }
 
     await this.houseRepo.remove(house);
+  }
+  async getHousesForFarms(farmIds: string[]): Promise<PoultryHouse[]> {
+    if (!farmIds.length) return [];
+    return await this.houseRepo.find({
+      where: { farmId: In(farmIds) },
+      order: { name: 'ASC' },
+    });
   }
 
   // ═══════════════════════════════════════════════════════════════════════

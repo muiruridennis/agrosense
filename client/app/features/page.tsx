@@ -1,344 +1,852 @@
-// src/app/(public)/features/page.tsx
-"use client";
 
+import type { Metadata } from "next";
 import Link from "next/link";
-import Image from "next/image";
+import type { ReactNode } from "react";
 import {
+  Activity,
   ArrowRight,
+  ArrowUpRight,
+  Bird,
+  Boxes,
+  ChartNoAxesCombined,
+  Check,
   CheckCircle2,
+  ClipboardCheck,
+  Egg,
   HeartPulse,
-  LineChart,
+  Layers3,
+  Package,
   ShieldCheck,
-  TrendingUp,
-  Sparkles,
-  BarChart3,
-  Bell,
-  Cloud,
-  Download,
+  ShoppingBasket,
+  Truck,
   Users,
-  Smartphone,
-  Zap,
-  ZoomIn,
-  AlertCircle,
+  WalletCards,
 } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { cn } from "@/lib/utils";
 
-/**
- * Features page -- rebuilt against globals.css v3.
- *
- * Design choice worth flagging explicitly: this is the first place
- * --font-serif (Fraunces) gets used. Sans (Manrope) stays for body
- * copy and UI; serif is reserved for the two largest display
- * headlines (page H1, each result's H2) to give the page an
- * editorial, considered feel rather than "bold sans everywhere."
- * Easy to revert -- just drop `font-serif` from those two spots if
- * it doesn't read the way you want in practice.
- *
- * Still outcome-first (see the earlier honesty pass): no fabricated
- * testimonials, no invented stats, no invented pricing tiers. CTA
- * copy matches the homepage hero exactly.
- *
- * TODO: the testimonial slot in each result block is intentionally
- * empty -- wire to real customer feedback once it exists, never an
- * invented one.
- * TODO: confirm every "more features" grid item is actually built
- * before shipping (inherited list, not verified against real scope).
- */
+export const metadata: Metadata = {
+  title: "Features | AgroSense",
+  description:
+    "Manage poultry flocks, egg production, health records, inventory, sales and farm finances with one connected poultry management platform.",
+};
 
-interface Result {
-  id: string;
-  icon: React.ElementType;
-  result: string;
-  description: string;
-  how: string;
-  image: string;
-  bgClass: string;
-  iconClass: string;
-  tag: string;
-}
-
-const results: Result[] = [
+const capabilities = [
   {
-    id: "flock",
+    number: "01",
+    eyebrow: "FLOCK MANAGEMENT",
+    title: "Know what is happening with every flock.",
+    description:
+      "Keep flock information organized from placement through the production cycle. Understand population changes and maintain a reliable history of daily farm activity.",
+    points: [
+      "Organize flocks by farm and poultry house.",
+      "Track bird populations and flock details.",
+      "Record mortality and culling.",
+      "Maintain a history of flock activity.",
+    ],
+    icon: Bird,
+    visual: "flock",
+  },
+  {
+    number: "02",
+    eyebrow: "PRODUCTION MANAGEMENT",
+    title: "Turn daily egg collection into useful information.",
+    description:
+      "Capture production consistently and understand what your flocks are producing. Keep egg collection records structured and accessible.",
+    points: [
+      "Record daily egg collection.",
+      "Capture morning, afternoon and evening production.",
+      "Track trays and loose eggs.",
+      "Configure egg grades to match your farm's classification.",
+    ],
+    icon: Egg,
+    visual: "production",
+  },
+  {
+    number: "03",
+    eyebrow: "HEALTH MANAGEMENT",
+    title: "Keep important health information in one place.",
+    description:
+      "Give your team a consistent way to record health observations and vaccination activities, helping managers maintain better visibility of flock care.",
+    points: [
+      "Record flock health observations.",
+      "Maintain vaccination records.",
+      "Keep health information separate from daily production records.",
+      "Make important observations visible to the responsible team.",
+    ],
     icon: HeartPulse,
-    result: "Catch health problems while they're still small",
-    description:
-      "A sick bird you notice on day one is a minor issue. The same problem, missed for a week, can spread through the whole flock.",
-    how: "AgroSense tracks mortality patterns, vaccination schedules, and health events as you log them, so a change in your flock's health shows up as a trend you can act on -- not a surprise at the end of the month.",
-    image: "/dashboardscreenshot.png",
-    bgClass: "bg-flock",
-    iconClass: "text-flock-foreground",
-    tag: "Health",
+    visual: "health",
   },
   {
-    id: "production",
-    icon: LineChart,
-    result: "Know when production is slipping, not just that it did",
+    number: "04",
+    eyebrow: "INVENTORY MANAGEMENT",
+    title: "Understand the supplies your farm depends on.",
     description:
-      "A production drop is easy to notice weeks later, once it's already shown up in your income. It's much harder to notice while it's still small.",
-    how: "Daily egg and feed logging builds a real trend line for every flock, so a dip shows up against your own farm's normal -- not a generic benchmark.",
-    image: "/screenshots/production.png",
-    bgClass: "bg-production",
-    iconClass: "text-production-foreground",
-    tag: "Production",
+      "Organize the inventory that supports daily poultry operations. Maintain clearer stock records and improve visibility into supplies that need attention.",
+    points: [
+      "Manage farm inventory items.",
+      "Keep track of stock movements.",
+      "Monitor feed and other essential supplies.",
+      "Identify stock issues that need attention.",
+    ],
+    icon: Boxes,
+    visual: "inventory",
   },
   {
-    id: "health-cost",
-    icon: ShieldCheck,
-    result: "See exactly where feed and treatment costs are going",
+    number: "05",
+    eyebrow: "SALES & DISPATCH",
+    title: "Connect what you sell with what leaves the farm.",
     description:
-      "Feed is usually the single largest cost on a poultry operation. Most of that cost is invisible until you're tracking it flock by flock.",
-    how: "Log feed consumption and health-related costs per flock, and see conversion and cost patterns you can actually compare over time.",
-    image: "/screenshots/health.png",
-    bgClass: "bg-health",
-    iconClass: "text-health-foreground",
-    tag: "Costs",
+      "Bring sales and dispatch activities into a more structured workflow. Keep product quantities, customer details and dispatch activity connected.",
+    points: [
+      "Record farm sales.",
+      "Work with farm-defined egg grades.",
+      "Prepare and manage dispatches.",
+      "Maintain visibility into dispatch status.",
+    ],
+    icon: Truck,
+    visual: "sales",
   },
   {
-    id: "market",
-    icon: TrendingUp,
-    result: "Decide when to sell based on the market, not just cash flow",
+    number: "06",
+    eyebrow: "FINANCE & REPORTING",
+    title: "Build a clearer picture of farm performance.",
     description:
-      "Poultry prices move. Selling because you need cash today, rather than because the price is right, is a decision most farmers make more often than they'd like.",
-    how: "Check current and recent poultry market prices before you sell -- no account needed to look.",
-    image: "/screenshots/market.png",
-    bgClass: "bg-market",
-    iconClass: "text-market-foreground",
-    tag: "Market",
+      "Bring operational and financial activity closer together. Understand recorded revenue and expenses alongside the activities happening on your farm.",
+    points: [
+      "Maintain financial transaction records.",
+      "Track recorded farm revenue and expenses.",
+      "Connect sales activity with financial records.",
+      "Use operational information to support better decisions.",
+    ],
+    icon: WalletCards,
+    visual: "finance",
   },
 ];
 
-const moreFeatures = [
-  { icon: BarChart3, title: "Farm analytics", description: "Visual trends across flocks, not just raw numbers." },
-  { icon: Bell, title: "Alerts", description: "Get notified when something needs your attention." },
-  { icon: Cloud, title: "Cloud sync", description: "Your data follows you across devices." },
-  { icon: Download, title: "Data export", description: "Take your records with you for reporting or backup." },
-  { icon: Users, title: "Team access", description: "Bring in the people who help run the farm." },
-  { icon: Smartphone, title: "Works on mobile", description: "Log data from the poultry house, not just a desk." },
-  { icon: Zap, title: "Quick daily entry", description: "Recording today's numbers shouldn't take long." },
-  { icon: ShieldCheck, title: "Private by default", description: "Your farm data belongs to you." },
+function SectionLabel({
+  children,
+  light = false,
+}: {
+  children: ReactNode;
+  light?: boolean;
+}) {
+  return (
+    <div
+      className={`mb-5 flex items-center gap-3 text-[11px] font-bold uppercase tracking-[0.2em] ${
+        light ? "text-[#E8AD4A]" : "text-[#A77932]"
+      }`}
+    >
+      <span className="h-px w-7 bg-current" />
+      {children}
+    </div>
+  );
+}
+
+function SectionHeading({
+  eyebrow,
+  title,
+  description,
+  light = false,
+}: {
+  eyebrow: string;
+  title: string;
+  description?: string;
+  light?: boolean;
+}) {
+  return (
+    <div className="max-w-2xl">
+      <SectionLabel light={light}>{eyebrow}</SectionLabel>
+      <h2
+        className={`font-[var(--font-fraunces)] text-3xl leading-[1.12] tracking-tight sm:text-4xl lg:text-5xl ${
+          light ? "text-white" : "text-[#17243A]"
+        }`}
+      >
+        {title}
+      </h2>
+      {description && (
+        <p
+          className={`mt-5 max-w-xl text-base leading-8 ${
+            light ? "text-white/65" : "text-[#6E716F]"
+          }`}
+        >
+          {description}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function FeatureVisual({ type }: { type: string }) {
+  const shell =
+    "rounded-2xl border border-[#EAE8E1] bg-white p-5 shadow-[0_12px_40px_rgba(23,36,58,0.05)]";
+
+  const smallLabel = "text-[10px] font-semibold uppercase tracking-wider text-[#92958F]";
+
+  if (type === "flock") {
+    return (
+      <div className={`${shell} rotate-[1deg]`}>
+        <div className="flex items-center justify-between">
+          <div>
+            <p className={smallLabel}>Flock overview</p>
+            <p className="mt-1 text-sm font-semibold text-[#17243A]">Layer Flock 001</p>
+          </div>
+          <span className="rounded-full bg-[#EEF4E9] px-3 py-1 text-[10px] font-semibold text-[#55774C]">
+            Active
+          </span>
+        </div>
+        <div className="mt-6 grid grid-cols-2 gap-3">
+          <div className="rounded-xl bg-[#F8F7F3] p-4">
+            <Bird className="mb-3 h-4 w-4 text-[#A77932]" />
+            <p className="text-2xl font-semibold text-[#17243A]">1,373</p>
+            <p className="mt-1 text-xs text-[#858982]">Current birds</p>
+          </div>
+          <div className="rounded-xl bg-[#F8F7F3] p-4">
+            <Activity className="mb-3 h-4 w-4 text-[#A77932]" />
+            <p className="text-2xl font-semibold text-[#17243A]">Daily</p>
+            <p className="mt-1 text-xs text-[#858982]">Record keeping</p>
+          </div>
+        </div>
+        <div className="mt-4 flex items-center justify-between border-t border-[#EEECE6] pt-4">
+          <span className="text-xs text-[#858982]">Population history</span>
+          <span className="text-xs font-medium text-[#55774C]">View records</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (type === "production") {
+    return (
+      <div className={`${shell} -rotate-[1deg]`}>
+        <div className="flex items-center justify-between">
+          <div>
+            <p className={smallLabel}>Egg collection</p>
+            <p className="mt-1 text-sm font-semibold text-[#17243A]">Daily production</p>
+          </div>
+          <Egg className="h-5 w-5 text-[#A77932]" />
+        </div>
+        <div className="mt-5 space-y-3">
+          {[
+            ["Morning collection", "18 trays", 75],
+            ["Afternoon collection", "12 trays", 52],
+            ["Evening collection", "8 trays", 35],
+          ].map(([label, value, width]) => (
+            <div key={label as string}>
+              <div className="mb-2 flex justify-between text-xs">
+                <span className="text-[#6E716F]">{label}</span>
+                <span className="font-semibold text-[#17243A]">{value}</span>
+              </div>
+              <div className="h-2 overflow-hidden rounded-full bg-[#F0EEE8]">
+                <div
+                  className="h-full rounded-full bg-[#D8A34B]"
+                  style={{ width: `${width}%` }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+        <p className="mt-5 border-t border-[#EEECE6] pt-4 text-[11px] text-[#92958F]">
+          Illustrative production data
+        </p>
+      </div>
+    );
+  }
+
+  if (type === "health") {
+    return (
+      <div className={shell}>
+        <div className="flex items-center justify-between">
+          <div>
+            <p className={smallLabel}>Flock care</p>
+            <p className="mt-1 text-sm font-semibold text-[#17243A]">Health records</p>
+          </div>
+          <HeartPulse className="h-5 w-5 text-[#A77932]" />
+        </div>
+        <div className="mt-5 space-y-3">
+          {[
+            ["Health observation", "Recorded"],
+            ["Vaccination activity", "Documented"],
+            ["Flock follow-up", "Review"],
+          ].map(([label, status], index) => (
+            <div
+              key={label}
+              className="flex items-center justify-between rounded-xl bg-[#F8F7F3] px-4 py-3"
+            >
+              <div className="flex items-center gap-3">
+                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white text-[#A77932]">
+                  {index === 0 ? <Activity size={15} /> : index === 1 ? <ShieldCheck size={15} /> : <ClipboardCheck size={15} />}
+                </span>
+                <span className="text-xs font-medium text-[#394453]">{label}</span>
+              </div>
+              <span className="text-[10px] text-[#7B8179]">{status}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (type === "inventory") {
+    return (
+      <div className={`${shell} rotate-[1deg]`}>
+        <div className="flex items-center justify-between">
+          <div>
+            <p className={smallLabel}>Farm supplies</p>
+            <p className="mt-1 text-sm font-semibold text-[#17243A]">Inventory snapshot</p>
+          </div>
+          <Package className="h-5 w-5 text-[#A77932]" />
+        </div>
+        <div className="mt-5 space-y-3">
+          {[
+            ["Layer feed", "Stock item"],
+            ["Vaccination supplies", "Stock item"],
+            ["Farm equipment", "Stock item"],
+          ].map(([name, type]) => (
+            <div
+              key={name}
+              className="flex items-center justify-between border-b border-[#EEECE6] pb-3 last:border-0 last:pb-0"
+            >
+              <div className="flex items-center gap-3">
+                <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#F7F4EC] text-[#A77932]">
+                  <Boxes size={16} />
+                </span>
+                <span className="text-xs font-medium text-[#394453]">{name}</span>
+              </div>
+              <span className="text-[10px] text-[#92958F]">{type}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (type === "sales") {
+    return (
+      <div className={shell}>
+        <div className="flex items-center justify-between">
+          <div>
+            <p className={smallLabel}>Order fulfilment</p>
+            <p className="mt-1 text-sm font-semibold text-[#17243A]">Dispatch workflow</p>
+          </div>
+          <Truck className="h-5 w-5 text-[#A77932]" />
+        </div>
+        <div className="mt-6 flex items-center gap-2">
+          {[
+            ["Sale", true],
+            ["Prepare", true],
+            ["Dispatch", false],
+          ].map(([label, complete], index) => (
+            <div key={label as string} className="flex flex-1 flex-col items-center gap-2">
+              <div
+                className={`flex h-10 w-10 items-center justify-center rounded-full ${
+                  complete ? "bg-[#EAF0E5] text-[#55774C]" : "bg-[#F5F2EA] text-[#A77932]"
+                }`}
+              >
+                {complete ? <Check size={17} /> : <Truck size={17} />}
+              </div>
+              <span className="text-[10px] font-medium text-[#6E716F]">{label}</span>
+              {index < 2 && <div className="hidden" />}
+            </div>
+          ))}
+        </div>
+        <div className="mt-5 rounded-xl bg-[#F8F7F3] p-4">
+          <p className="text-xs font-semibold text-[#17243A]">Connected operations</p>
+          <p className="mt-1 text-xs leading-5 text-[#858982]">
+            Keep sales and dispatch activity organized in one workflow.
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={`${shell} -rotate-[1deg]`}>
+      <div className="flex items-center justify-between">
+        <div>
+          <p className={smallLabel}>Farm finances</p>
+          <p className="mt-1 text-sm font-semibold text-[#17243A]">Financial activity</p>
+        </div>
+        <ChartNoAxesCombined className="h-5 w-5 text-[#A77932]" />
+      </div>
+      <div className="mt-5 grid grid-cols-2 gap-3">
+        <div className="rounded-xl bg-[#F8F7F3] p-4">
+          <p className="text-[10px] text-[#858982]">Revenue records</p>
+          <p className="mt-2 text-lg font-semibold text-[#17243A]">Sales</p>
+        </div>
+        <div className="rounded-xl bg-[#F8F7F3] p-4">
+          <p className="text-[10px] text-[#858982]">Expense records</p>
+          <p className="mt-2 text-lg font-semibold text-[#17243A]">Costs</p>
+        </div>
+      </div>
+      <div className="mt-4 flex items-center gap-2 rounded-xl border border-[#EAE8E1] p-3">
+        <ChartNoAxesCombined size={16} className="text-[#55774C]" />
+        <span className="text-xs text-[#6E716F]">Operational and financial visibility</span>
+      </div>
+    </div>
+  );
+}
+
+function CapabilitySection({
+  item,
+  index,
+}: {
+  item: (typeof capabilities)[number];
+  index: number;
+}) {
+  const Icon = item.icon;
+  const reversed = index % 2 === 1;
+
+  return (
+    <section className="py-16 sm:py-20 lg:py-24">
+      <div
+        className={`grid items-center gap-12 lg:grid-cols-2 lg:gap-20 ${
+          reversed ? "lg:[&>*:first-child]:order-2" : ""
+        }`}
+      >
+        <div className="relative">
+          <div className="absolute -left-5 -top-5 -z-10 h-32 w-32 rounded-full bg-[#F1EBDD]/60 blur-2xl" />
+          <div className="mx-auto max-w-md">
+            <FeatureVisual type={item.visual} />
+          </div>
+          <div className="mx-auto mt-4 max-w-md text-center text-[10px] text-[#A1A198]">
+            Illustrative product concept — not live account data.
+          </div>
+        </div>
+
+        <div className="max-w-xl">
+          <div className="mb-5 flex items-center gap-3">
+            <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-[#F4F0E6] text-[#A77932]">
+              <Icon size={21} strokeWidth={1.8} />
+            </span>
+            <span className="text-[11px] font-bold tracking-[0.18em] text-[#A77932]">
+              {item.eyebrow}
+            </span>
+          </div>
+          <p className="mb-3 text-xs font-semibold tracking-widest text-[#A1A198]">
+            {item.number}
+          </p>
+          <h3 className="font-[var(--font-fraunces)] text-3xl leading-tight tracking-tight text-[#17243A] sm:text-4xl">
+            {item.title}
+          </h3>
+          <p className="mt-5 text-[15px] leading-8 text-[#6E716F]">
+            {item.description}
+          </p>
+          <ul className="mt-7 space-y-3">
+            {item.points.map((point) => (
+              <li key={point} className="flex items-start gap-3 text-sm text-[#454C50]">
+                <CheckCircle2
+                  size={17}
+                  className="mt-0.5 shrink-0 text-[#728B62]"
+                  strokeWidth={1.8}
+                />
+                <span className="leading-6">{point}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+const workflow = [
+  {
+    number: "01",
+    title: "Capture",
+    description:
+      "Workers and managers record the daily activities and information happening on the farm.",
+    icon: ClipboardCheck,
+  },
+  {
+    number: "02",
+    title: "Review",
+    description:
+      "Submitted records can be reviewed by the responsible manager before they affect approved farm data.",
+    icon: ShieldCheck,
+  },
+  {
+    number: "03",
+    title: "Understand",
+    description:
+      "Owners and managers use connected operational information to understand what needs attention.",
+    icon: ChartNoAxesCombined,
+  },
 ];
 
 export default function FeaturesPage() {
   return (
-    <div className="py-16 md:py-24 bg-background">
-      <div className="container-custom">
-        {/* ========================================
-            PAGE HEADER -- serif display headline
-        ======================================== */}
-
-        <div className="text-center max-w-3xl mx-auto mb-20">
-          <Badge className="mb-6 border-primary/15 bg-primary/5 text-primary">
-            What AgroSense helps you do
-          </Badge>
-
-          <h1 className="font-serif font-medium tracking-tight text-foreground text-balance">
-            <span className="block">See what&apos;s happening on your farm</span>
-            <span className="text-gradient-hero">before it costs you.</span>
-          </h1>
-
-          <p className="mt-6 text-lg text-foreground-muted leading-relaxed max-w-xl mx-auto">
-            AgroSense gives you visibility into your flock, production,
-            costs, and the market -- so decisions are based on what&apos;s
-            actually happening, not a guess.
-          </p>
+    <main className="overflow-hidden bg-[#FAFAF7]">
+      {/* HERO */}
+      <section className="relative isolate border-b border-[#EDEBE4]">
+        <div className="absolute inset-0 -z-10">
+          <div className="absolute -right-32 -top-20 h-[440px] w-[440px] rounded-full bg-[#F0E8D7]/50 blur-3xl" />
+          <div className="absolute -bottom-40 left-0 h-[360px] w-[360px] rounded-full bg-[#E8EDE3]/60 blur-3xl" />
         </div>
 
-        {/* ========================================
-            PROBLEM / SOLUTION
-        ======================================== */}
-
-        <div className="grid md:grid-cols-2 gap-6 mb-24">
-          <div className="card-premium p-8">
-            <div className="inline-flex items-center gap-2 rounded-full bg-danger-bg px-3 py-1 mb-6">
-              <AlertCircle className="h-3.5 w-3.5 text-danger" />
-              <span className="text-xs font-semibold uppercase tracking-wider text-danger">
-                Without visibility
-              </span>
-            </div>
-            <ul className="space-y-4">
-              {[
-                "Health issues noticed only once they've already spread",
-                "Buying and selling decisions made on instinct or cash need",
-                "Paper records that get lost, damaged, or never compared",
-                "Reacting to problems after they've already cost you",
-              ].map((item) => (
-                <li key={item} className="text-sm text-foreground-muted leading-relaxed">
-                  {item}
-                </li>
-              ))}
-            </ul>
-          </div>
-
-          <div className="card-premium p-8">
-            <div className="inline-flex items-center gap-2 rounded-full bg-success-bg px-3 py-1 mb-6">
-              <Sparkles className="h-3.5 w-3.5 text-success" />
-              <span className="text-xs font-semibold uppercase tracking-wider text-success">
-                With AgroSense
-              </span>
-            </div>
-            <ul className="space-y-4">
-              {[
-                "Health trends visible flock by flock, as you log them",
-                "Market prices you can check before you decide to sell",
-                "Records kept in one place, not scattered notebooks",
-                "A running history you can actually look back on",
-              ].map((item) => (
-                <li key={item} className="flex items-start gap-3 text-sm text-foreground leading-relaxed">
-                  <CheckCircle2 className="h-4 w-4 text-success shrink-0 mt-0.5" />
-                  <span>{item}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-
-        {/* ========================================
-            RESULTS
-        ======================================== */}
-
-        <div className="space-y-28">
-          {results.map((result, index) => {
-            const Icon = result.icon;
-            const isEven = index % 2 === 0;
-
-            return (
-              <div
-                key={result.id}
-                className="grid lg:grid-cols-2 gap-12 lg:gap-20 items-center scroll-mt-20"
-                id={result.id}
+        <div className="mx-auto grid max-w-7xl items-center gap-14 px-6 py-20 sm:px-8 sm:py-28 lg:grid-cols-[1.05fr_0.95fr] lg:px-12 lg:py-32">
+          <div>
+            <SectionLabel>THE AGROSENSE PLATFORM</SectionLabel>
+            <h1 className="max-w-3xl font-[var(--font-fraunces)] text-5xl leading-[1.05] tracking-tight text-[#17243A] sm:text-6xl lg:text-[68px]">
+              Your poultry business.
+              <span className="block text-[#A77932]">Better connected.</span>
+            </h1>
+            <p className="mt-7 max-w-xl text-base leading-8 text-[#6E716F] sm:text-lg">
+              From flock management and egg production to inventory, sales and
+              finances, AgroSense brings the essential parts of your poultry
+              operations into one organized platform.
+            </p>
+            <div className="mt-9 flex flex-col gap-3 sm:flex-row">
+              <Link
+                href="/register"
+                className="inline-flex items-center justify-center gap-3 rounded-full bg-[#17243A] px-7 py-4 text-sm font-semibold text-white transition hover:bg-[#263B59]"
               >
-                <div className={cn("relative order-1", isEven ? "lg:order-1" : "lg:order-2")}>
-                  <div className="card-premium group relative overflow-hidden">
-                    <div className="relative aspect-[4/3] overflow-hidden rounded-xl">
-                      <Image
-                        src={result.image}
-                        alt={result.result}
-                        fill
-                        className="object-cover object-top transition-transform duration-700 ease-out group-hover:scale-105"
-                        sizes="(max-width: 1024px) 100vw, 50vw"
-                      />
-                      <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-300 bg-foreground/40">
-                        <div className="rounded-full bg-white/20 backdrop-blur-sm p-3">
-                          <ZoomIn className="h-6 w-6 text-white" />
-                        </div>
-                      </div>
-                    </div>
-                    <div
-                      className={cn(
-                        "absolute top-0 left-0 h-1 w-full transition-all duration-300 rounded-t-xl",
-                        result.bgClass,
-                        "group-hover:h-1.5"
-                      )}
-                    />
+                Get started
+                <ArrowRight size={17} />
+              </Link>
+              <Link
+                href="/about"
+                className="inline-flex items-center justify-center gap-2 rounded-full border border-[#DCD9D0] px-7 py-4 text-sm font-semibold text-[#394453] transition hover:border-[#A77932] hover:bg-white"
+              >
+                Discover AgroSense
+                <ArrowUpRight size={16} />
+              </Link>
+            </div>
+            <div className="mt-10 flex flex-wrap items-center gap-x-6 gap-y-3 text-xs text-[#858982]">
+              <span className="flex items-center gap-2">
+                <CheckCircle2 size={15} className="text-[#728B62]" />
+                Built around poultry operations
+              </span>
+              <span className="flex items-center gap-2">
+                <CheckCircle2 size={15} className="text-[#728B62]" />
+                Connected farm workflows
+              </span>
+            </div>
+          </div>
+
+          {/* HERO PRODUCT COMPOSITION */}
+          <div className="relative mx-auto w-full max-w-lg">
+            <div className="absolute -right-6 top-8 h-40 w-40 rounded-full bg-[#E9D9B8]/40 blur-3xl" />
+            <div className="relative rounded-[26px] border border-[#E7E4DB] bg-white p-4 shadow-[0_30px_80px_rgba(23,36,58,0.10)] sm:p-6">
+              <div className="flex items-center justify-between border-b border-[#EEECE6] pb-5">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#17243A] text-[#E8AD4A]">
+                    <Bird size={19} />
+                  </div>
+                  <div>
+                    <p className="text-sm font-bold text-[#17243A]">AgroSense</p>
+                    <p className="text-[10px] text-[#92958F]">Farm operations</p>
                   </div>
                 </div>
+                <span className="rounded-full bg-[#EEF3E9] px-3 py-1.5 text-[10px] font-semibold text-[#55774C]">
+                  Connected view
+                </span>
+              </div>
 
-                <div className={cn("order-2", isEven ? "lg:order-2" : "lg:order-1")}>
-                  <div
-                    className={cn(
-                      "inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-medium mb-5",
-                      result.bgClass,
-                      result.iconClass
-                    )}
-                  >
-                    <Icon className="h-3.5 w-3.5" />
-                    {result.tag}
-                  </div>
-
-                  <h2 className="font-serif font-medium text-2xl md:text-3xl text-foreground text-balance">
-                    {result.result}
-                  </h2>
-
-                  <p className="mt-4 text-base text-foreground/80 leading-relaxed">
-                    {result.description}
-                  </p>
-
-                  <div className="mt-5 p-4 rounded-xl bg-muted border border-card-border">
-                    <p className="text-sm text-muted-foreground">
-                      <span className="font-medium text-foreground">How:</span> {result.how}
-                    </p>
-                  </div>
-
-                  {/* Real testimonial slot -- intentionally empty. */}
-
-                  <Link
-                    href="/register"
-                    className="group inline-flex items-center gap-2 mt-6 text-sm font-medium text-primary transition-colors hover:text-accent"
-                  >
-                    Try it yourself
-                    <ArrowRight className="h-4 w-4 transition-transform duration-300 group-hover:translate-x-1" />
-                  </Link>
+              <div className="py-6">
+                <p className="text-xs text-[#92958F]">Your farm at a glance</p>
+                <p className="mt-1 font-[var(--font-fraunces)] text-2xl text-[#17243A]">
+                  Operations overview
+                </p>
+                <div className="mt-5 grid grid-cols-2 gap-3">
+                  {[
+                    { icon: Bird, label: "Flocks", value: "Management" },
+                    { icon: Egg, label: "Production", value: "Collection" },
+                    { icon: Package, label: "Inventory", value: "Stock records" },
+                    { icon: WalletCards, label: "Finance", value: "Transactions" },
+                  ].map((item) => {
+                    const Icon = item.icon;
+                    return (
+                      <div
+                        key={item.label}
+                        className="rounded-2xl border border-[#EEECE6] bg-[#FBFAF7] p-4"
+                      >
+                        <Icon size={18} className="text-[#A77932]" />
+                        <p className="mt-4 text-xs font-semibold text-[#17243A]">
+                          {item.label}
+                        </p>
+                        <p className="mt-1 text-[10px] text-[#92958F]">{item.value}</p>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
-            );
-          })}
+
+              <div className="rounded-2xl bg-[#17243A] p-5 text-white">
+                <div className="flex items-center gap-2">
+                  <Activity size={16} className="text-[#E8AD4A]" />
+                  <p className="text-xs font-semibold">One connected operation</p>
+                </div>
+                <p className="mt-2 text-xs leading-6 text-white/65">
+                  Bring daily farm records, team activity and business operations
+                  together.
+                </p>
+              </div>
+              <p className="mt-4 text-center text-[10px] text-[#A1A198]">
+                Illustrative platform composition
+              </p>
+            </div>
+
+            <div className="absolute -bottom-7 -left-5 hidden rounded-2xl border border-[#E7E4DB] bg-white px-5 py-4 shadow-lg sm:block">
+              <div className="flex items-center gap-3">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#EEF3E9] text-[#55774C]">
+                  <Users size={18} />
+                </div>
+                <div>
+                  <p className="text-xs font-semibold text-[#17243A]">Your farm team</p>
+                  <p className="mt-1 text-[10px] text-[#92958F]">Organized responsibilities</p>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
+      </section>
 
-        {/* ========================================
-            MORE FEATURES
-        ======================================== */}
+      {/* INTRODUCTION */}
+      <section className="mx-auto max-w-7xl px-6 py-20 sm:px-8 lg:px-12 lg:py-28">
+        <div className="grid gap-10 lg:grid-cols-[0.85fr_1.15fr] lg:gap-24">
+          <SectionHeading
+            eyebrow="MORE THAN RECORD KEEPING"
+            title="A better way to run the moving parts of your farm."
+          />
+          <div className="max-w-2xl">
+            <p className="text-lg leading-9 text-[#59616A]">
+              Poultry farming involves many connected activities. Bird
+              populations affect production. Production connects to inventory
+              and sales. Sales connect to dispatch and financial records.
+            </p>
+            <p className="mt-5 text-base leading-8 text-[#858982]">
+              When these activities are managed separately, it becomes harder
+              to see the bigger picture. AgroSense is designed to bring them
+              closer together, giving your team a more consistent way to
+              capture information and manage daily operations.
+            </p>
+          </div>
+        </div>
+      </section>
 
-        <div className="mt-28">
-          <div className="text-center mb-14">
-            <h2 className="font-serif font-medium text-2xl md:text-3xl text-foreground">
-              Everything you need to run your farm
-            </h2>
-            <p className="text-foreground-muted mt-3">All in one place.</p>
+      {/* CAPABILITIES */}
+      <section className="border-y border-[#EDEBE4] bg-white">
+        <div className="mx-auto max-w-7xl px-6 sm:px-8 lg:px-12">
+          <div className="max-w-2xl pt-20 sm:pt-24">
+            <SectionHeading
+              eyebrow="THE PLATFORM"
+              title="Everything has a place. Every operation has a purpose."
+              description="Explore the core capabilities that help bring your poultry operations together."
+            />
           </div>
 
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 md:gap-6">
-            {moreFeatures.map((feature) => {
-              const Icon = feature.icon;
+          <div className="divide-y divide-[#EEECE6]">
+            {capabilities.map((item, index) => (
+              <CapabilitySection key={item.number} item={item} index={index} />
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* WORKFLOW */}
+      <section className="relative overflow-hidden bg-[#17243A] py-24 sm:py-28">
+        <div className="absolute -right-40 -top-40 h-[480px] w-[480px] rounded-full border border-white/[0.06]" />
+        <div className="absolute -right-20 -top-20 h-[320px] w-[320px] rounded-full border border-white/[0.06]" />
+
+        <div className="relative mx-auto max-w-7xl px-6 sm:px-8 lg:px-12">
+          <SectionHeading
+            eyebrow="HOW IT WORKS"
+            title="From daily activity to better operational visibility."
+            description="AgroSense supports a structured flow of information so farm teams can capture, review and use records more consistently."
+            light
+          />
+
+          <div className="mt-16 grid gap-5 md:grid-cols-3">
+            {workflow.map((step, index) => {
+              const Icon = step.icon;
               return (
-                <div key={feature.title} className="card p-5 text-center">
-                  <div className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-primary/5 text-primary mb-3">
-                    <Icon className="h-5 w-5" />
+                <div
+                  key={step.number}
+                  className="relative rounded-2xl border border-white/10 bg-white/[0.045] p-7 transition hover:bg-white/[0.075]"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-[var(--font-fraunces)] text-3xl text-[#E8AD4A]">
+                      {step.number}
+                    </span>
+                    <Icon size={22} className="text-white/55" />
                   </div>
-                  <h4 className="text-sm font-medium text-foreground">{feature.title}</h4>
-                  <p className="text-xs text-foreground-subtle mt-1.5 leading-relaxed">
-                    {feature.description}
+                  <h3 className="mt-9 text-xl font-semibold text-white">
+                    {step.title}
+                  </h3>
+                  <p className="mt-3 text-sm leading-7 text-white/60">
+                    {step.description}
                   </p>
+                  {index < workflow.length - 1 && (
+                    <div className="absolute -right-4 top-1/2 z-10 hidden h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-white/10 bg-[#17243A] text-[#E8AD4A] md:flex">
+                      <ArrowRight size={15} />
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
-        </div>
 
-        {/* ========================================
-            FINAL CTA
-        ======================================== */}
-
-        <div className="mt-28 text-center card-premium p-10 md:p-16">
-          <div className="max-w-2xl mx-auto">
-            <h3 className="font-serif font-medium text-2xl md:text-3xl text-foreground">
-              Ready to see this on your farm?
-            </h3>
-            <p className="text-foreground-muted text-sm mt-3">
-              Start tracking your flock today.
-            </p>
-            <div className="mt-8 flex flex-col sm:flex-row gap-4 justify-center">
-              <Button
-                asChild
-                size="lg"
-                className="gap-2 bg-accent text-accent-foreground hover:shadow-lg"
-                style={{ boxShadow: "var(--shadow-glow)" }}
-              >
-                <Link href="/register">
-                  Get started free
-                  <ArrowRight className="w-4 h-4" />
-                </Link>
-              </Button>
-              <Button asChild variant="outline" size="lg">
-                <Link href="/market">Explore poultry market</Link>
-              </Button>
+          <div className="mt-12 rounded-2xl border border-white/10 bg-white/[0.04] p-6 sm:flex sm:items-center sm:justify-between sm:gap-8">
+            <div className="flex items-start gap-4">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#E8AD4A]/15 text-[#E8AD4A]">
+                <Layers3 size={21} />
+              </div>
+              <div>
+                <h3 className="font-semibold text-white">Designed for multiple farms</h3>
+                <p className="mt-2 max-w-xl text-sm leading-6 text-white/60">
+                  Keep farm operations organized across your farms while
+                  maintaining the appropriate access and responsibilities for
+                  each team.
+                </p>
+              </div>
             </div>
-            <p className="text-xs text-foreground-subtle mt-5">No credit card required.</p>
+            <span className="mt-5 inline-flex shrink-0 items-center gap-2 text-xs font-semibold text-[#E8AD4A] sm:mt-0">
+              Multi-farm management
+              <Check size={15} />
+            </span>
           </div>
         </div>
-      </div>
-    </div>
+      </section>
+
+      {/* TEAM MANAGEMENT */}
+      <section className="mx-auto max-w-7xl px-6 py-20 sm:px-8 lg:px-12 lg:py-28">
+        <div className="grid items-center gap-14 lg:grid-cols-2 lg:gap-24">
+          <div>
+            <SectionLabel>BUILT FOR YOUR TEAM</SectionLabel>
+            <h2 className="font-[var(--font-fraunces)] text-4xl leading-tight tracking-tight text-[#17243A] sm:text-5xl">
+              Give everyone a role. Keep everyone accountable.
+            </h2>
+            <p className="mt-6 text-base leading-8 text-[#6E716F]">
+              Farm operations depend on people working together. AgroSense
+              supports different responsibilities so the right people can
+              contribute while farm owners and managers retain oversight.
+            </p>
+            <div className="mt-8 space-y-5">
+              {[
+                {
+                  role: "Owner",
+                  description: "Oversee farm operations and manage the farm team.",
+                },
+                {
+                  role: "Manager",
+                  description: "Coordinate activities and review submitted records.",
+                },
+                {
+                  role: "Worker",
+                  description: "Capture daily farm information and submit records.",
+                },
+              ].map((item) => (
+                <div key={item.role} className="flex gap-4">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#F2EEE4] text-[#A77932]">
+                    <Users size={16} />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#17243A]">
+                      {item.role}
+                    </h3>
+                    <p className="mt-1 text-sm leading-6 text-[#858982]">
+                      {item.description}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="relative rounded-[28px] border border-[#EAE8E1] bg-white p-6 shadow-[0_24px_70px_rgba(23,36,58,0.07)] sm:p-9">
+            <div className="flex items-center justify-between border-b border-[#EEECE6] pb-5">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-[#A77932]">
+                  Record workflow
+                </p>
+                <h3 className="mt-2 text-lg font-semibold text-[#17243A]">
+                  Daily flock record
+                </h3>
+              </div>
+              <ClipboardCheck className="text-[#A77932]" size={23} />
+            </div>
+            <div className="mt-6 space-y-4">
+              <div className="rounded-xl bg-[#F8F7F3] p-4">
+                <p className="text-[10px] text-[#92958F]">Created by</p>
+                <p className="mt-1 text-sm font-semibold text-[#17243A]">
+                  Farm worker
+                </p>
+                <p className="mt-1 text-xs text-[#858982]">
+                  Daily activity captured
+                </p>
+              </div>
+              <div className="flex justify-center">
+                <div className="h-5 w-px bg-[#DCD9D0]" />
+              </div>
+              <div className="rounded-xl border border-[#E7E4DB] p-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-[10px] text-[#92958F]">Next step</p>
+                    <p className="mt-1 text-sm font-semibold text-[#17243A]">
+                      Submitted for review
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-[#F6F0E3] px-3 py-1 text-[10px] font-semibold text-[#A77932]">
+                    Review
+                  </span>
+                </div>
+              </div>
+              <div className="flex justify-center">
+                <div className="h-5 w-px bg-[#DCD9D0]" />
+              </div>
+              <div className="rounded-xl bg-[#EEF3E9] p-4">
+                <div className="flex items-center gap-3">
+                  <CheckCircle2 className="text-[#55774C]" size={19} />
+                  <div>
+                    <p className="text-sm font-semibold text-[#35533C]">
+                      Manager approval
+                    </p>
+                    <p className="mt-1 text-xs text-[#6F856A]">
+                      Approved records update relevant farm data.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <p className="mt-5 text-center text-[10px] text-[#A1A198]">
+              Illustrative record workflow
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* CLOSING CTA */}
+      <section className="px-6 pb-20 sm:px-8 lg:px-12 lg:pb-28">
+        <div className="relative mx-auto max-w-7xl overflow-hidden rounded-[28px] bg-[#F0EBDD] px-7 py-16 sm:px-12 sm:py-20 lg:px-20">
+          <div className="absolute -right-20 -top-28 h-80 w-80 rounded-full border border-[#D9CCB2]/70" />
+          <div className="absolute -right-8 -top-16 h-56 w-56 rounded-full border border-[#D9CCB2]/70" />
+
+          <div className="relative max-w-2xl">
+            <SectionLabel>TAKE THE NEXT STEP</SectionLabel>
+            <h2 className="font-[var(--font-fraunces)] text-4xl leading-tight tracking-tight text-[#17243A] sm:text-5xl">
+              Bring your poultry operations together.
+            </h2>
+            <p className="mt-5 max-w-xl text-base leading-8 text-[#6E716F]">
+              Give your farm a more organized way to manage daily activities,
+              keep records and understand what is happening across your
+              operations.
+            </p>
+            <div className="mt-9 flex flex-col gap-3 sm:flex-row">
+              <Link
+                href="/register"
+                className="inline-flex items-center justify-center gap-3 rounded-full bg-[#17243A] px-7 py-4 text-sm font-semibold text-white transition hover:bg-[#263B59]"
+              >
+                Get started with AgroSense
+                <ArrowRight size={17} />
+              </Link>
+              <Link
+                href="/"
+                className="inline-flex items-center justify-center rounded-full border border-[#D4C9B4] px-7 py-4 text-sm font-semibold text-[#394453] transition hover:bg-white/60"
+              >
+                Back to home
+              </Link>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
   );
 }

@@ -3,6 +3,7 @@ import {
   Logger,
   BadRequestException,
   NotFoundException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { InjectQueue } from '@nestjs/bull';
@@ -169,6 +170,7 @@ export class NotificationService {
    */
   async getNotification(
     notificationId: string,
+    requestingUserId?: string,
   ): Promise<Notification & { deliveries: NotificationDelivery[] }> {
     if (!notificationId) {
       throw new BadRequestException('Notification ID is required');
@@ -182,6 +184,12 @@ export class NotificationService {
       throw new NotFoundException(`Notification ${notificationId} not found`);
     }
 
+    if (requestingUserId && notification.userId !== requestingUserId) {
+      throw new ForbiddenException(
+        'You do not have access to this notification',
+      );
+    }
+
     const deliveries = await this.deliveryRepo.find({
       where: { notificationId },
     });
@@ -192,7 +200,10 @@ export class NotificationService {
   /**
    * Get delivery status for a notification
    */
-  async getDeliveryStatus(notificationId: string): Promise<{
+  async getDeliveryStatus(
+    notificationId: string,
+    requestingUserId?: string,
+  ): Promise<{
     notificationId: string;
     overallStatus: NotificationStatus;
     createdAt: Date;
@@ -206,7 +217,10 @@ export class NotificationService {
       retryCount: number;
     }>;
   }> {
-    const notification = await this.getNotification(notificationId);
+    const notification = await this.getNotification(
+      notificationId,
+      requestingUserId,
+    );
 
     return {
       notificationId,
@@ -227,18 +241,22 @@ export class NotificationService {
   /**
    * Cancel a notification (cancel all pending deliveries)
    */
-  async cancel(notificationId: string): Promise<void> {
-    await this.getNotification(notificationId); // Verify exists
+  async cancel(
+    notificationId: string,
+    requestingUserId?: string,
+  ): Promise<void> {
+    const notification = await this.getNotification(
+      notificationId,
+      requestingUserId,
+    );
 
-    // Update notification status
-    await this.notificationRepo.update(notificationId, {
+    await this.notificationRepo.update(notification.id, {
       status: NotificationStatus.CANCELLED,
       updatedAt: new Date(),
     });
 
-    // Cancel pending deliveries
     await this.deliveryRepo.update(
-      { notificationId, status: DeliveryStatus.PENDING },
+      { notificationId: notification.id, status: DeliveryStatus.PENDING },
       { status: DeliveryStatus.CANCELLED, updatedAt: new Date() },
     );
 

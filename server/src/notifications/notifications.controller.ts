@@ -9,25 +9,22 @@ import {
   HttpStatus,
   UseGuards,
   Req,
+  ForbiddenException,
 } from '@nestjs/common';
 import { NotificationService } from './notifications.service';
 import { SendNotificationDto } from './dtos';
 import { JwtAuthenticationGuard } from '../auth/guards/jwt-authentication.guard';
 import type { RequestWithUser } from '../auth/interfaces/request-with-user.interface';
+import { UserRole } from '../users/entities/user.entity';
 
 @Controller('notifications')
 @UseGuards(JwtAuthenticationGuard)
 export class NotificationsController {
-  constructor(
-    private readonly notificationService: NotificationService,
-  ) {}
+  constructor(private readonly notificationService: NotificationService) {}
 
   @Post('send')
   @HttpCode(HttpStatus.CREATED)
-  async send(
-    @Req() req: RequestWithUser,
-    @Body() dto: SendNotificationDto,
-  ) {
+  async send(@Req() req: RequestWithUser, @Body() dto: SendNotificationDto) {
     return this.notificationService.send(req.user.id, dto);
   }
 
@@ -45,7 +42,10 @@ export class NotificationsController {
    */
   @Get('admin/stats')
   @HttpCode(HttpStatus.OK)
-  async getStats() {
+  async getStats(@Req() req: RequestWithUser) {
+    if (req.user.role !== UserRole.ADMIN) {
+      throw new ForbiddenException('Only admins can view notification stats');
+    }
     return this.notificationService.getDeliveryStats();
   }
 
@@ -54,8 +54,8 @@ export class NotificationsController {
    */
   @Get(':id/status')
   @HttpCode(HttpStatus.OK)
-  async getStatus(@Param('id') id: string) {
-    return this.notificationService.getDeliveryStatus(id);
+  async getStatus(@Req() req: RequestWithUser, @Param('id') id: string) {
+    return this.notificationService.getDeliveryStatus(id, req.user.id);
   }
 
   /**
@@ -63,8 +63,8 @@ export class NotificationsController {
    */
   @Get(':id')
   @HttpCode(HttpStatus.OK)
-  async getNotification(@Param('id') id: string) {
-    return this.notificationService.getNotification(id);
+  async getNotification(@Req() req: RequestWithUser, @Param('id') id: string) {
+    return this.notificationService.getNotification(id, req.user.id);
   }
 
   /**
@@ -72,8 +72,8 @@ export class NotificationsController {
    */
   @Delete(':id')
   @HttpCode(HttpStatus.OK)
-  async cancel(@Param('id') id: string) {
-    await this.notificationService.cancel(id);
+  async cancel(@Req() req: RequestWithUser, @Param('id') id: string) {
+    await this.notificationService.cancel(id, req.user.id);
     return {
       success: true,
       message: `Notification ${id} cancelled`,

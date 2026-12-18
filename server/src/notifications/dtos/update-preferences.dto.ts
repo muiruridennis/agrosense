@@ -1,6 +1,6 @@
 import { IsOptional, IsObject, IsBoolean, IsNotEmpty } from 'class-validator';
-
 import { Type } from 'class-transformer';
+
 export class UpdateQuietHoursDto {
   @IsOptional()
   @IsBoolean()
@@ -30,7 +30,6 @@ export class UpdateQuietHoursDto {
   @IsBoolean()
   overrideForCritical?: boolean;
 }
-
 
 export class UpdatePreferencesDto {
   /**
@@ -65,5 +64,28 @@ export class UpdatePreferencesDto {
    */
   @IsOptional()
   defaultFrequency?: 'instant' | 'daily' | 'weekly';
-}
 
+  /**
+   * Digest preferences for batched delivery
+   */
+  @IsOptional()
+  @IsObject()
+  digestPreferences?: {
+    dailyTime?: string;
+    weeklyDay?: string;
+    weeklyTime?: string;
+    includeCategories?: string[];
+  };
+
+  /**
+   * Escalation rules for unacknowledged notifications
+   */
+  @IsOptional()
+  @IsObject()
+  escalationRules?: {
+    enabled: boolean;
+    afterMinutes: number;
+    escalateTo: ('owner' | 'manager' | 'all' | 'custom')[];
+    customUserIds?: string[];
+  } | null;
+}

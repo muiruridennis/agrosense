@@ -1,1 +1,6 @@
-export const SMS_PROVIDER = 'SMS_PROVIDER';
+export const SMS_PROVIDER = Symbol('SMS_PROVIDER');
+
+export const SMS_DEFAULTS = {
+  MAX_RECIPIENTS_PER_REQUEST: 100,
+  MAX_MESSAGE_LENGTH: 1600,
+} as const;

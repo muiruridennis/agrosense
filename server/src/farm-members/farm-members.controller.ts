@@ -1,195 +1,246 @@
 // farm-members/farm-members.controller.ts
+
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
   Get,
+  HttpCode,
   Param,
+  ParseUUIDPipe,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
+
+import { FarmMembersService } from './farm-members.service';
+import { FarmOwnershipService } from './farm-ownership.service';
+import { CreateFarmMemberDto } from './dtos/create-farm-member.dto';
+import { UpdateFarmMemberDto } from './dtos/update-farm-member.dto';
 import {
-  FarmMembersService,
-  AddFarmMemberDto,
-  UpdateFarmMemberDto,
-  CreateFarmInvitationDto,
-  AcceptFarmInvitationDto,
-  ResendFarmInvitationDto,
-  RevokeFarmInvitationDto,
-} from './farm-members.service';
-import { JwtAuthenticationGuard } from '../auth/guards/jwt-authentication.guard';
-import { FarmRoleGuard, RequiredRoles } from '../auth/guards/roles.guard';
+  OfferOwnershipTransferDto,
+  RegenerateLoginCodeDto,
+  RemoveMemberDto,
+} from './dtos/member-actions.dto';
 import { FarmMemberRole } from './entities/farm-member.entity';
+
+import { JwtAuthenticationGuard } from '../auth/guards/jwt-authentication.guard';
+import { FarmAccessGuard } from '../auth/guards/farm-access.guard';
+import { FarmRoleGuard, RequiredRoles } from '../auth/guards/roles.guard';
+
 import type { RequestWithUser } from '../auth/interfaces/request-with-user.interface';
 
-@UseGuards(JwtAuthenticationGuard)
+type Q = Record<string, string | undefined>;
+
+function intParam(v: string | undefined, name: string, def: number, min: number, max: number): number {
+  if (v === undefined || v === '') return def;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min || n > max) {
+    throw new BadRequestException(`${name} must be a whole number between ${min} and ${max}`);
+  }
+  return n;
+}
+
 @Controller('farms/:farmId/members')
+@UseGuards(JwtAuthenticationGuard, FarmAccessGuard, FarmRoleGuard)
 export class FarmMembersController {
-  constructor(private readonly membersService: FarmMembersService) {}
+  constructor(
+    private readonly members: FarmMembersService,
+    private readonly ownership: FarmOwnershipService,
+  ) {}
 
+  // ===========================================================================
+  // CREATE
+  // ===========================================================================
+
+  /**
+   * Owner adds managers and workers; managers add workers; workers add nobody.
+   * A first-time login code is SMSed to the member (delivery "sms", default) or,
+   * for accounts that exist only on this farm, shown once (delivery "handover").
+   */
   @Post()
-  @UseGuards(FarmRoleGuard)
-  @RequiredRoles(FarmMemberRole.OWNER)
-  addMember(
-    @Param('farmId') farmId: string,
-    @Body() dto: AddFarmMemberDto,
+  @RequiredRoles(FarmMemberRole.OWNER, FarmMemberRole.MANAGER)
+  create(
+    @Param('farmId', ParseUUIDPipe) farmId: string,
     @Req() req: RequestWithUser,
+    @Body() dto: CreateFarmMemberDto,
   ) {
-    return this.membersService.addMember(farmId, req.user.id, dto);
+    return this.members.createMember(farmId, req.user.id, dto);
   }
 
-  @Post('invitations')
-  @UseGuards(FarmRoleGuard)
-  @RequiredRoles(FarmMemberRole.OWNER)
-  createInvitation(
-    @Param('farmId') farmId: string,
-    @Body() dto: CreateFarmInvitationDto,
-    @Req() req: RequestWithUser,
-  ) {
-    return this.membersService.createInvitation(farmId, req.user.id, dto);
-  }
+  // ===========================================================================
+  // LIST (static routes below come before ':memberId')
+  // ===========================================================================
 
-  @Get('invitations')
-  @UseGuards(FarmRoleGuard)
-  @RequiredRoles(FarmMemberRole.OWNER)
-  getInvitations(@Param('farmId') farmId: string, @Req() req: RequestWithUser) {
-    return this.membersService.getInvitations(farmId, req.user.id);
-  }
-
-  @Get('invitations/:invitationId')
-  @UseGuards(FarmRoleGuard)
-  @RequiredRoles(FarmMemberRole.OWNER)
-  getInvitation(
-    @Param('farmId') farmId: string,
-    @Param('invitationId') invitationId: string,
-    @Req() req: RequestWithUser,
-  ) {
-    return this.membersService.getInvitation(farmId, invitationId, req.user.id);
-  }
-
-  @Post('invitations/:invitationId/resend')
-  @UseGuards(FarmRoleGuard)
-  @RequiredRoles(FarmMemberRole.OWNER)
-  resendInvitation(
-    @Param('farmId') farmId: string,
-    @Param('invitationId') invitationId: string,
-    @Body() dto: ResendFarmInvitationDto,
-    @Req() req: RequestWithUser,
-  ) {
-    return this.membersService.resendInvitation(
-      farmId,
-      invitationId,
-      req.user.id,
-      dto,
-    );
-  }
-
-  @Post('invitations/:invitationId/revoke')
-  @UseGuards(FarmRoleGuard)
-  @RequiredRoles(FarmMemberRole.OWNER)
-  revokeInvitation(
-    @Param('farmId') farmId: string,
-    @Param('invitationId') invitationId: string,
-    @Body() dto: RevokeFarmInvitationDto,
-    @Req() req: RequestWithUser,
-  ) {
-    return this.membersService.revokeInvitation(
-      farmId,
-      invitationId,
-      req.user.id,
-      dto,
-    );
-  }
-
+  /** ?role=worker&limit=50&offset=0. Workers see colleagues' phone numbers masked. */
   @Get()
-  @UseGuards(FarmRoleGuard)
-  @RequiredRoles(FarmMemberRole.OWNER)
-  getMembers(@Param('farmId') farmId: string, @Req() req: RequestWithUser) {
-    return this.membersService.getMembers(farmId, req.user.id);
+  list(
+    @Param('farmId', ParseUUIDPipe) farmId: string,
+    @Req() req: RequestWithUser,
+    @Query() q: Q,
+  ) {
+    const role = q.role as FarmMemberRole | undefined;
+    if (role !== undefined && !Object.values(FarmMemberRole).includes(role)) {
+      throw new BadRequestException(`role must be one of: ${Object.values(FarmMemberRole).join(', ')}`);
+    }
+    return this.members.listMembers(farmId, req.user.id, {
+      role,
+      limit: intParam(q.limit, 'limit', 100, 1, 500),
+      offset: intParam(q.offset, 'offset', 0, 0, 100_000),
+    });
   }
 
   @Get('summary')
-  @UseGuards(FarmRoleGuard)
-  @RequiredRoles(FarmMemberRole.MANAGER, FarmMemberRole.OWNER)
-  getMemberSummary(@Param('farmId') farmId: string) {
-    return this.membersService.getMemberSummary(farmId);
+  @RequiredRoles(FarmMemberRole.OWNER, FarmMemberRole.MANAGER)
+  summary(@Param('farmId', ParseUUIDPipe) farmId: string, @Req() req: RequestWithUser) {
+    return this.members.getMemberSummary(farmId, req.user.id);
   }
 
-  @Get(':memberId')
-  getMember(@Param('memberId') memberId: string, @Req() req: RequestWithUser) {
-    return this.membersService.getMember(memberId, req.user.id);
-  }
-
-  @Patch(':memberId')
-  @UseGuards(FarmRoleGuard)
+  /** Who added, changed, removed whom, and when. ?limit&offset&targetUserId */
+  @Get('audit')
   @RequiredRoles(FarmMemberRole.OWNER)
-  updateMember(
-    @Param('memberId') memberId: string,
-    @Body() dto: UpdateFarmMemberDto,
+  audit(
+    @Param('farmId', ParseUUIDPipe) farmId: string,
+    @Req() req: RequestWithUser,
+    @Query() q: Q,
+  ) {
+    return this.members.getAudit(farmId, req.user.id, {
+      limit: intParam(q.limit, 'limit', 50, 1, 200),
+      offset: intParam(q.offset, 'offset', 0, 0, 100_000),
+      targetUserId: q.targetUserId,
+    });
+  }
+
+  // ===========================================================================
+  // OWNERSHIP TRANSFER (owner side). Static paths: must precede ':memberId'.
+  // ===========================================================================
+
+  /** The open offer for this farm, or null. */
+  @Get('transfer-ownership')
+  @RequiredRoles(FarmMemberRole.OWNER)
+  pendingTransfer(@Param('farmId', ParseUUIDPipe) farmId: string, @Req() req: RequestWithUser) {
+    return this.ownership.pendingForFarm(farmId, req.user.id);
+  }
+
+  /** Offer ownership. Nothing changes until the recipient accepts. */
+  @Post('transfer-ownership')
+  @RequiredRoles(FarmMemberRole.OWNER)
+  offerTransfer(
+    @Param('farmId', ParseUUIDPipe) farmId: string,
+    @Req() req: RequestWithUser,
+    @Body() dto: OfferOwnershipTransferDto,
+  ) {
+    return this.ownership.offer(farmId, req.user.id, dto);
+  }
+
+  @Delete('transfer-ownership/:transferId')
+  @RequiredRoles(FarmMemberRole.OWNER)
+  async cancelTransfer(
+    @Param('farmId', ParseUUIDPipe) farmId: string,
+    @Param('transferId', ParseUUIDPipe) transferId: string,
     @Req() req: RequestWithUser,
   ) {
-    return this.membersService.updateMember(memberId, req.user.id, dto);
+    await this.ownership.cancel(farmId, req.user.id, transferId);
+    return { success: true };
+  }
+
+  // ===========================================================================
+  // DETAIL / UPDATE / REMOVE
+  // ===========================================================================
+
+  @Get(':memberId')
+  detail(
+    @Param('farmId', ParseUUIDPipe) farmId: string,
+    @Param('memberId', ParseUUIDPipe) memberId: string,
+    @Req() req: RequestWithUser,
+  ) {
+    return this.members.getMemberView(farmId, memberId, req.user.id);
+  }
+
+  /** Owner manages managers and workers; manager manages workers only. */
+  @Patch(':memberId')
+  @RequiredRoles(FarmMemberRole.OWNER, FarmMemberRole.MANAGER)
+  update(
+    @Param('farmId', ParseUUIDPipe) farmId: string,
+    @Param('memberId', ParseUUIDPipe) memberId: string,
+    @Req() req: RequestWithUser,
+    @Body() dto: UpdateFarmMemberDto,
+  ) {
+    return this.members.updateMember(farmId, memberId, req.user.id, dto);
   }
 
   @Delete(':memberId')
-  @UseGuards(FarmRoleGuard)
-  @RequiredRoles(FarmMemberRole.OWNER)
-  removeMember(
-    @Param('memberId') memberId: string,
+  @RequiredRoles(FarmMemberRole.OWNER, FarmMemberRole.MANAGER)
+  async remove(
+    @Param('farmId', ParseUUIDPipe) farmId: string,
+    @Param('memberId', ParseUUIDPipe) memberId: string,
     @Req() req: RequestWithUser,
+    @Body() dto: RemoveMemberDto,
   ) {
-    return this.membersService.removeMember(memberId, req.user.id);
+    await this.members.removeMember(farmId, memberId, req.user.id, dto?.reason);
+    return { success: true };
   }
 
-  @Post('transfer-ownership')
-  @UseGuards(FarmRoleGuard)
-  @RequiredRoles(FarmMemberRole.OWNER)
-  transferOwnership(
-    @Param('farmId') farmId: string,
-    @Body('phoneNumber') phoneNumber: string,
-    @Req() req: RequestWithUser,
-  ) {
-    return this.membersService.transferOwnership(
-      farmId,
-      req.user.id,
-      phoneNumber,
-    );
-  }
-}
+  // ===========================================================================
+  // LOGIN CODE
+  // ===========================================================================
 
-@Controller('farm-invitations')
-export class FarmInvitationsController {
-  constructor(private readonly membersService: FarmMembersService) {}
-
-  @Post('accept')
-  acceptInvitation(
-    @Body() dto: AcceptFarmInvitationDto,
+  /** Rate-limited to one code per account per minute. Delivery "sms" (default) or "handover". */
+  @Post(':memberId/login-code')
+  @HttpCode(200)
+  @RequiredRoles(FarmMemberRole.OWNER, FarmMemberRole.MANAGER)
+  regenerateCode(
+    @Param('farmId', ParseUUIDPipe) farmId: string,
+    @Param('memberId', ParseUUIDPipe) memberId: string,
     @Req() req: RequestWithUser,
+    @Body() dto: RegenerateLoginCodeDto,
   ) {
-    return this.membersService.acceptInvitation(
-      dto.token,
-      dto.phoneNumber,
-      dto,
-      req.user?.id,
-    );
+    return this.members.regenerateLoginCode(farmId, memberId, req.user.id, dto?.delivery ?? 'sms');
   }
 }
 
-// User-scoped endpoints (no farm ID in URL)
-@UseGuards(JwtAuthenticationGuard)
+// =============================================================================
+// USER-SCOPED ENDPOINTS (no farm membership needed)
+// =============================================================================
+
 @Controller('users/me')
-export class UserFarmController {
-  constructor(private readonly membersService: FarmMembersService) {}
+@UseGuards(JwtAuthenticationGuard)
+export class UserFarmsController {
+  constructor(
+    private readonly members: FarmMembersService,
+    private readonly ownership: FarmOwnershipService,
+  ) {}
 
   @Get('farms')
-  getUserFarms(@Req() req: RequestWithUser) {
-    return this.membersService.findAccessibleFarms(req.user.id);
+  farms(@Req() req: RequestWithUser) {
+    return this.members.findAccessibleFarms(req.user.id);
   }
 
-  @Get('manager-farms')
-  getUserManagerFarms(@Req() req: RequestWithUser) {
-    return this.membersService.getUserManagerFarms(req.user.id);
+  /** Ownership offers waiting for me to accept. */
+  @Get('ownership-transfers')
+  incomingTransfers(@Req() req: RequestWithUser) {
+    return this.ownership.incoming(req.user.id);
+  }
+
+  @Post('ownership-transfers/:transferId/accept')
+  @HttpCode(200)
+  acceptTransfer(
+    @Param('transferId', ParseUUIDPipe) transferId: string,
+    @Req() req: RequestWithUser,
+  ) {
+    return this.ownership.accept(req.user.id, transferId);
+  }
+
+  @Post('ownership-transfers/:transferId/decline')
+  @HttpCode(200)
+  async declineTransfer(
+    @Param('transferId', ParseUUIDPipe) transferId: string,
+    @Req() req: RequestWithUser,
+  ) {
+    await this.ownership.decline(req.user.id, transferId);
+    return { success: true };
   }
 }

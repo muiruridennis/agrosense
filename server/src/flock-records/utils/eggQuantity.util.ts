@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { EggQuantityDto } from '../dtos/egg-collection.dto';
+import { EggQuantityDto } from '../dto/egg-collection.dto';
 import { EGGS_PER_TRAY } from '../entities/egg-collection.entity';
 
 /**

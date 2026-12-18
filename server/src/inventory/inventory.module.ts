@@ -2,22 +2,35 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { FarmsModule } from '../farms/farms.module';
 import { UsersModule } from '../users/users.module';
+import { FarmMembersModule } from '../farm-members/farm-members.module';
 
 import { InventoryService } from './inventory.service';
 import { InventoryController } from './inventory.controller';
-import { StockItem } from './entities/stock-item.entity';
-import { StockPurchase } from './entities/stock-purchase.entity';
-import { StockConsumption } from './entities/stock-consumption.entity';
-import { StockAdjustment } from './entities/stock-adjustment.entity';
-import { CurrentStock } from './entities/current-stock.entity';
-import { StockAlert } from './entities/stock-alert.entity';
-import { FarmMembersModule } from '../farm-members/farm-members.module';
+import {
+  CurrentStock,
+  StockAdjustment,
+  StockAlert,
+  StockConsumption,
+  StockItem,
+  StockLot,
+  StockPurchase,
+} from './index';
 
+/**
+ * Requires EventEmitterModule.forRoot() in AppModule (already needed for the
+ * existing event emits).
+ *
+ * FarmsModule / UsersModule / FarmMembersModule are kept because the guards
+ * used by the controller (JwtAuthenticationGuard, FarmAccessGuard,
+ * FarmRoleGuard) are resolved in this module's context. The service itself no
+ * longer needs them, so prune any your guards don't depend on.
+ */
 @Module({
   imports: [
     TypeOrmModule.forFeature([
       StockItem,
       StockPurchase,
+      StockLot,
       StockConsumption,
       StockAdjustment,
       CurrentStock,
@@ -25,7 +38,7 @@ import { FarmMembersModule } from '../farm-members/farm-members.module';
     ]),
     FarmsModule,
     UsersModule,
-    FarmMembersModule
+    FarmMembersModule,
   ],
   providers: [InventoryService],
   controllers: [InventoryController],

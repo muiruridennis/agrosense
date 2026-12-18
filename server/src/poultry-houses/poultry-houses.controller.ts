@@ -31,7 +31,7 @@ import {
  * driven entirely by FlockService via markOccupied/markVacated. This
  * controller only exposes the transitions a farmer actually makes by hand.
  */
-@Controller('farms/:farmId/poultry/houses')
+@Controller('farms/:farmId/houses')
 @UseGuards(JwtAuthenticationGuard, FarmAccessGuard)
 export class PoultryHousesController {
   constructor(private readonly housesService: PoultryHousesService) {}

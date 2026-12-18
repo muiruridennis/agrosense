@@ -1,311 +1,571 @@
 /* ───────────────────────────────────────────────────────────────
-   AgroSense — Design System v3
-   "Warm Neutral + Navy + Amber"
+   AgroSense — Design System v6
+   "Quiet instrument panel": warm stone + warm charcoal surfaces,
+   navy structure, amber as signal, numbers as first-class content.
 
-   COLOR HIERARCHY
+   HOW THIS FILE WORKS WITH shadcn/ui
    ───────────────────────────────────────────────────────────────
-   Black      → #09090B  (Primary text)
-   Navy       → #172554  (Brand, trust, primary actions)
-   Slate      → #475569  (Secondary text, muted)
-   Amber      → #F59E0B  (Accent, energy, highlights)
-   Warm White → #FAFAF9  (Background)
-   White      → #FFFFFF  (Cards, elevated surfaces)
+   shadcn components read semantic variables (primary, accent, muted,
+   input, ring …) and carry data-slot / data-variant attributes.
+   This file does two jobs, so components stay stock:
+     1. TOKENS (sections 1–2): every shadcn variable means what stock
+        shadcn expects. `accent` is the neutral hover/selected surface
+        (menu items, ghost hover, skeletons); amber lives in `signal`.
+     2. ADAPTER (section 8): a layer ABOVE Tailwind utilities that
+        normalises the few recipes tokens cannot fix (a 3:1 field edge
+        vs `bg-input/30`, hover-less primary buttons, …). Because it
+        outranks utilities, one-off `className` overrides of the
+        properties it sets (field/outline-button/dialog backgrounds)
+        are ignored. Use a variant, or delete that rule.
+
+   RULES
+   ───────────────────────────────────────────────────────────────
+   1. Neutrals are one warm family in BOTH modes: stone (light) and
+      charcoal (dark). No slate/zinc/gray-900 mixing.
+   2. Navy carries structure and primary actions. Amber is a signal
+      (live state, attention), never a hover fill.
+   3. Color appears in three places only: status, selection, data.
+      Status colors are for status. Charts use their own set.
+   4. Every token is a literal value, declared in both modes.
+      No var() aliasing of colors inside @theme, so scoped dark
+      sections (.market-section, .theme-dark) resolve correctly.
+   5. Text tiers: foreground → foreground-muted → foreground-subtle.
+      `muted-foreground` (shadcn) is always == foreground-muted.
+   6. Depth = surface step + border. Shadows are for overlays and
+      (lightly) cards. Hover is a neutral surface, never a lift.
+   7. Status text on its own tint targets ≥5:1 (AA is 4.5:1).
+   8. Radius scale is one notch tighter than Tailwind's: controls 8px
+      (rounded-lg), cards 12px (rounded-xl), badges 6px (rounded-md).
+
+   KNOWN LIMIT: Radix portals (Dialog, Popover, Select, Dropdown,
+   Tooltip, Toast) render in <body>, outside .market-section /
+   .theme-dark, so they take LIGHT tokens there. `.dark` on <html>
+   is fine. For scoped dark sections pass a portal `container`
+   inside the section, or add the scope class to the portal content.
    ─────────────────────────────────────────────────────────────── */
 
 @import "tailwindcss";
+/* shadcn's animate-in / fade-in-0 / zoom-in-95 classes (dropdowns, dialogs,
+   popovers) need this. */
+@import "tw-animate-css";
+
+/* `adapter` is declared last, so it outranks Tailwind's utilities. */
+@layer theme, base, components, utilities, adapter;
+
+/* Make `dark:` follow the .dark class (Tailwind v4 defaults to the OS media
+   query). Also fires inside always-dark sections, including on the scope
+   element itself. */
+@custom-variant dark (&:is(.dark, .dark *, .theme-dark, .theme-dark *, .market-section, .market-section *));
+
 
 /* ═══════════════════════════════════════════════════════════════
-   1. DESIGN TOKENS — LIGHT MODE
+   1. TOKENS — LIGHT
+   `static` = emit every variable even if no utility uses it, so
+   inline styles / third-party CSS that read var(--color-*) never
+   hit a tree-shaken token.
    ═══════════════════════════════════════════════════════════════ */
 
-@theme {
+@theme static {
 
-  /* ─────────────────────────────────────────────────────────────
-     SURFACES — Warm & Clean
-     ───────────────────────────────────────────────────────────── */
+  /* Surfaces — page < card < elevated */
+  --color-background:          #F6F5F1;   /* page */
+  --color-background-elevated: #FFFFFF;   /* dialogs, popovers */
+  --color-background-subtle:   #EFEDE7;   /* hover, inset */
 
-  --color-background: #F1F5F9;          /* Warm off-white — page */
-  --color-background-elevated: #FFFFFF; /* White — cards, panels */
-  --color-background-subtle: #F5F5F4;   /* Subtle — hover states */
+  --color-card:                #FFFFFF;
+  --color-card-foreground:     #1C1917;
+  --color-card-border:         #E4E0D8;   /* == border */
 
+  --color-popover:             #FFFFFF;
+  --color-popover-foreground:  #1C1917;
 
-  /* ─────────────────────────────────────────────────────────────
-     TEXT HIERARCHY — Clear & Readable
-     ───────────────────────────────────────────────────────────── */
+  /* Text */
+  --color-foreground:          #1C1917;   /* 16:1 */
+  --color-foreground-muted:    #57534E;   /* 7:1  — secondary text */
+  --color-foreground-subtle:   #655F59;   /* 5:1+ on page, subtle and muted surfaces */
 
-  --color-foreground: #09090B;          /* Near-black — primary text */
-  --color-foreground-muted: #475569;    /* Slate — secondary text */
-  --color-foreground-subtle: #64748B;   /* Low-emphasis text */
+  /* shadcn neutrals */
+  --color-muted:               #EFEDE7;
+  --color-muted-foreground:    #57534E;   /* == foreground-muted */
+  --color-secondary:           #E9E6DE;
+  --color-secondary-foreground:#292524;
+  --color-secondary-hover:     #DDD9CF;   /* secondary buttons: darker on hover in light */
 
+  /* Structure — three weights of line
+     border-subtle : dividers inside a surface (table rows, list items)
+     border        : the edge of a surface (cards, panels)
+     border-strong : hover edges, dialogs, anything that must separate
+     input         : TEXT-FIELD edge only (input, textarea, select), 3.5:1 on
+                     card (WCAG 1.4.11). Never use it as a fill (`bg-input/30`)
+                     and not on labeled buttons: a visible label already
+                     identifies a button, so buttons use border-strong. */
+  --color-border-subtle:       #EEEBE4;
+  --color-border:              #E4E0D8;
+  --color-border-strong:       #C9C3B7;
+  --color-input:               #8F887E;
+  --color-ring:                #1E2A4A;
 
-  /* ─────────────────────────────────────────────────────────────
-     CARDS
-     ───────────────────────────────────────────────────────────── */
+  /* Brand */
+  --color-primary:             #1E2A4A;
+  --color-primary-foreground:  #FFFFFF;
+  --color-primary-text:        #1E2A4A;   /* primary used AS text/icon */
+  --color-primary-hover:       #2C3B66;   /* hover/expanded fill; the stock `[a]:hover` only
+                                             hovers anchors, so <button> had no hover at all */
 
-  --color-card: #FFFFFF;
-  --color-card-foreground: #09090B;
-  --color-card-border: #E4E4E7;
+  /* Selection — selected row, active nav item, checked option.
+     A navy tint: it reads as "chosen", not as status or signal. */
+  --color-selected:            #E8EBF4;
+  --color-selected-foreground: #1E2A4A;
 
+  /* Segmented controls / toggle groups: the selected chip is the RAISED
+     one in both modes (lighter than its track in dark, white on stone
+     in light). Pair active with `border-border-strong`. */
+  --color-segment-track:       #EFEDE7;
+  --color-segment-active:      #FFFFFF;
 
-  /* ─────────────────────────────────────────────────────────────
-     UI SURFACES
-     ───────────────────────────────────────────────────────────── */
+  /* Signal (amber) — canonical names for new code */
+  --color-signal:              #E8A33D;
+  --color-signal-foreground:   #1C1917;
+  --color-signal-soft:         #FBF0DA;   /* tint fill */
+  --color-signal-text:         #9A5B0B;   /* amber as text on light: 5:1 */
+  --color-signal-subtle:       rgb(232 163 61 / 0.14);
 
-  --color-muted: #F1F5F9;               /* Muted surface */
-  --color-muted-foreground: #334155;    /* Text on muted surface */
+  /* Accent — shadcn's hover / selected surface (dropdown + select + command
+     items, ghost + toggle hover, skeletons). NEUTRAL by design: it must
+     never be amber. Amber is `signal`.
+     The *-light / -dark / -subtle names below are LEGACY amber tints, kept
+     only so existing class names (bg-accent-light …) still resolve.
+     Migrate them to signal-soft / signal-text / signal-subtle. */
+  --color-accent:              #EDEAE3;
+  --color-accent-foreground:   #1C1917;
+  --color-accent-light:        #FBF0DA;   /* legacy == signal-soft */
+  --color-accent-dark:         #9A5B0B;   /* legacy == signal-text */
+  --color-accent-subtle:       rgb(232 163 61 / 0.14);
 
+  /* Status — solid fills carry white text at ≥6:1;
+     the same color is readable as text on its own -bg at ≥5:1 */
+  --color-success:             #146C34;
+  --color-success-foreground:  #FFFFFF;
+  --color-success-bg:          #DCFCE7;
 
-  /* ─────────────────────────────────────────────────────────────
-     BORDERS & INPUTS
-     ───────────────────────────────────────────────────────────── */
+  --color-warning:             #9A4A08;
+  --color-warning-foreground:  #FFFFFF;
+  --color-warning-bg:          #FEF3C7;
 
-  --color-border: #E2E8F0;
-  --color-input: #CBD5E1;
-  --color-ring: #F59E0B;              /* Amber -- matches --color-accent */
+  --color-danger:              #B42323;
+  --color-danger-foreground:   #FFFFFF;
+  --color-danger-bg:           #FEE2E2;
 
-
-  /* ─────────────────────────────────────────────────────────────
-     BRAND — Navy + Amber
-     ───────────────────────────────────────────────────────────── */
-
-  --color-primary: #172554;             /* Deep navy — brand */
-  --color-primary-foreground: #FFFFFF;
-
-  --color-accent: #F59E0B;              /* Amber — energy, value */
-  --color-accent-foreground: #111827;
-  --color-accent-light: #FEF3C7;
-  --color-accent-dark: #D97706;
-  --color-accent-subtle: #F59E0B1A;
-
-
-  /* ─────────────────────────────────────────────────────────────
-     STATUS
-     ───────────────────────────────────────────────────────────── */
-
-  --color-success: #16A34A;
-  --color-success-foreground: #FFFFFF;
-  --color-success-bg: #DCFCE7;
-
-  --color-warning: #D97706;
-  --color-warning-foreground: #FFFFFF;
-  --color-warning-bg: #FEF3C7;
-
-  --color-danger: #DC2626;
-  --color-danger-foreground: #FFFFFF;
-  --color-danger-bg: #FEE2E2;
-
-  --color-destructive: #DC2626;
+  --color-destructive:            #B42323;   /* shadcn name, == danger */
   --color-destructive-foreground: #FFFFFF;
-  --color-destructive-bg: #FEE2E2;
+  --color-destructive-bg:         #FEE2E2;
 
+  --color-info:                #1D4ED8;
+  --color-info-foreground:     #FFFFFF;
+  --color-info-bg:             #DBEAFE;
 
-  /* ─────────────────────────────────────────────────────────────
-     DOMAIN COLORS — Product Meaning
-     ───────────────────────────────────────────────────────────── */
+  /* Legacy — prefer `info` (status) and `selected` (chosen state) */
+  --color-active:             #2563EB;
+  --color-active-foreground:  #FFFFFF;
+  --color-active-hover:       #1D4ED8;
 
-  --color-flock: #EEF2FF;
-  --color-flock-foreground: #4338CA;
+  /* Domain — meaning, not decoration. Use as small tags only, and
+     never next to a status chip of a similar hue. */
+  --color-flock:               #EEF2FF;
+  --color-flock-foreground:    #4338CA;
+  --color-health:              #CCFBF1;
+  --color-health-foreground:   #0F766E;
+  --color-production:          #FFEDD5;
+  --color-production-foreground:#B03A0A;
+  --color-market:              #FEF9C3;
+  --color-market-foreground:   #8A5206;
+  --color-finance:             #DCFCE7;
+  --color-finance-foreground:  #146C34;
 
-  --color-health: #CCFBF1;
-  --color-health-foreground: #0F766E;
+  /* Charts — deliberately NOT the status colors, so a green bar
+     never reads as "good" and a red one as "bad" by accident.
+     All six are ≥3:1 on card. Always pair with direct labels or
+     a legend; never rely on hue alone. chart-5 is the neutral
+     "other" series. */
+  --color-chart-1:             #1E2A4A;   /* navy   */
+  --color-chart-2:             #A23F7A;   /* orchid */
+  --color-chart-3:             #0F766E;   /* teal   */
+  --color-chart-4:             #5B5BD6;   /* indigo */
+  --color-chart-5:             #8A837B;   /* stone  */
+  --color-chart-6:             #8C5A3C;   /* earth  */
 
-  --color-production: #FFEDD5;
-  --color-production-foreground: #C2410C;
+  /* Previous-period / reference lines: always the same neutral, never a series */
+  --color-chart-reference:     #8A837B;
 
-  --color-market: #FEF9C3;
-  --color-market-foreground: #A16207;
+  /* Chart structure */
+  --color-chart-grid:          #ECE9E2;
+  --color-chart-axis:          #655F59;
 
-  --color-finance: #DCFCE7;
-  --color-finance-foreground: #15803D;
+  /* Sequential ramp (heatmaps, density, intensity): low → high */
+  --color-chart-seq-1:         #E8ECF4;
+  --color-chart-seq-2:         #C3CCE3;
+  --color-chart-seq-3:         #8E9CC6;
+  --color-chart-seq-4:         #51639E;
+  --color-chart-seq-5:         #1E2A4A;
 
+  /* Tables */
+  --color-table-header:        #FAF9F6;
+  --color-table-hover:         #F6F5F1;
 
-  /* ─────────────────────────────────────────────────────────────
-     MARKET / CONTROL ROOM (Always Dark)
-     ───────────────────────────────────────────────────────────── */
+  /* Sidebar (shadcn Sidebar tokens) */
+  --color-sidebar:                     #F1EFE9;
+  --color-sidebar-foreground:          #1C1917;
+  --color-sidebar-primary:             #1E2A4A;
+  --color-sidebar-primary-foreground:  #FFFFFF;
+  --color-sidebar-accent:              #E7E4DC;   /* hover */
+  --color-sidebar-accent-foreground:   #1C1917;
+  --color-sidebar-border:              #E4E0D8;
+  --color-sidebar-ring:                #1E2A4A;
 
-  --color-market-bg: #0B1120;
-  --color-market-card-bg: #111827;
-  --color-market-border: #263244;
-  --color-market-text: #F8FAFC;
+  /* Overlay scrim */
+  --color-scrim:               rgb(28 25 23 / 0.55);
 
+  /* Always-dark contexts (same in both modes) — warm charcoal */
+  --color-market-bg:           #0D0C0B;
+  --color-market-card-bg:      #191716;
+  --color-market-border:       #2F2B28;
+  --color-market-text:         #F5F3EF;
 
-  /* ─────────────────────────────────────────────────────────────
-     GLASS
-     ───────────────────────────────────────────────────────────── */
+  --color-hero-base:           #1C1917;
+  --color-hero-mid:            #141210;
+  --color-hero-deep:           #0C0A09;
+  --color-hero-glow:           #E8A33D;
 
-  --color-glass: rgba(255, 255, 255, 0.70);
-  --color-glass-border: rgba(226, 232, 240, 0.30);
-  --color-glass-shadow: rgba(9, 9, 11, 0.08);
+  /* Glass — marketing surfaces only */
+  --color-glass:               rgb(255 255 255 / 0.72);
+  --color-glass-border:        rgb(228 224 216 / 0.60);
+  --color-glass-shadow:        rgb(28 25 23 / 0.08);
 
-
-  /* ─────────────────────────────────────────────────────────────
-     RADIUS
-     ───────────────────────────────────────────────────────────── */
-
-  --radius-sm: 0.5rem;
-  --radius-md: 0.75rem;
-  --radius-lg: 1rem;
-  --radius-xl: 1.5rem;
-  --radius-2xl: 2rem;
+  /* Radius — one notch tighter than Tailwind's defaults, so stock
+     shadcn lands right without edits:
+       rounded-md 6px  badges, small chips
+       rounded-lg 8px  buttons, inputs, selects  (was 12px)
+       rounded-xl 12px cards, panels, dialogs    (was 16px)
+       2xl 16px        marketing only
+     Buttons at h-8 with a 12px radius read as pills; 8px reads as a tool. */
+  --radius-sm:   0.25rem;
+  --radius-md:   0.375rem;
+  --radius-lg:   0.5rem;
+  --radius-xl:   0.75rem;
+  --radius-2xl:  1rem;
   --radius-full: 9999px;
 
+  /* Type roles for dense UI. Opt-in: nothing existing changes.
+       text-label    13px / 500  field labels, table headers, nav items
+       text-caption  12px        metadata, helper text, chart axes
+       text-overline 11px / 600  smallest annotations (units, footnotes) */
+  --text-label:                  0.8125rem;
+  --text-label--line-height:     1.25rem;
+  --text-label--font-weight:     500;
+  --text-caption:                0.75rem;
+  --text-caption--line-height:   1rem;
+  --text-overline:               0.6875rem;
+  --text-overline--line-height:  1rem;
+  --text-overline--letter-spacing: 0.02em;
+  --text-overline--font-weight:  600;
 
-  /* ─────────────────────────────────────────────────────────────
-     TYPOGRAPHY
-     ───────────────────────────────────────────────────────────── */
+  /* Key-figure numerals: one size, used for the big number in a stat. */
+  --text-kpi:                    1.75rem;
+  --text-kpi--line-height:       1.1;
+  --text-kpi--letter-spacing:    -0.02em;
+  --text-kpi--font-weight:       600;
 
-  --font-sans: var(--font-manrope), system-ui, sans-serif;
+  /* Type — verify Manrope renders tabular figures for `tabular-nums`
+     in KPI cards; if not, use --font-mono for key figures. Fraunces
+     is for marketing display only. */
+  --font-sans:    var(--font-manrope), system-ui, sans-serif;
   --font-display: var(--font-manrope), system-ui, sans-serif;
-  --font-serif: var(--font-fraunces), Georgia, serif;
-  --font-mono: var(--font-jetbrains-mono), monospace;
+  --font-serif:   var(--font-fraunces), Georgia, serif;
+  --font-mono:    var(--font-jetbrains-mono), ui-monospace, monospace;
 
+  /* Motion — one rhythm. Interaction feedback is fast; nothing in the
+     app UI should exceed --duration-slow. */
+  --duration-fast:   120ms;
+  --duration-base:   180ms;
+  --duration-slow:   280ms;
+  --ease-standard:   cubic-bezier(0.2, 0, 0, 1);
 
-  /* ─────────────────────────────────────────────────────────────
-     SHADOWS
-     ───────────────────────────────────────────────────────────── */
+  /* Elevation — warm-tinted, tighter than default */
+  --shadow-xs:  0 1px 1px rgb(28 25 23 / 0.04);
+  --shadow-sm:  0 1px 2px rgb(28 25 23 / 0.06);
+  --shadow-md:  0 4px 12px -2px rgb(28 25 23 / 0.08);
+  --shadow-lg:  0 12px 28px -6px rgb(28 25 23 / 0.12);
+  --shadow-xl:  0 20px 44px -10px rgb(28 25 23 / 0.16);
+  --shadow-2xl: 0 32px 64px -16px rgb(28 25 23 / 0.20);
 
-  --shadow-xs: 0 1px 2px rgba(9, 9, 11, 0.04);
-  --shadow-sm: 0 1px 3px rgba(9, 9, 11, 0.06);
-  --shadow-md: 0 4px 12px rgba(9, 9, 11, 0.08);
-  --shadow-lg: 0 10px 30px rgba(9, 9, 11, 0.10);
-  --shadow-xl: 0 20px 50px rgba(9, 9, 11, 0.12);
-  --shadow-2xl: 0 30px 70px rgba(9, 9, 11, 0.15);
+  /* Overlays: dialogs, command palette, large popovers */
+  --shadow-overlay:
+    0 0 0 1px rgb(28 25 23 / 0.04),
+    0 8px 20px -8px rgb(28 25 23 / 0.12),
+    0 24px 64px -12px rgb(28 25 23 / 0.22);
 
-  --shadow-glow: 0 0 40px rgba(245, 158, 11, 0.18);
-  --glow-amber: 0 0 60px rgba(245, 158, 11, 0.20);
-  --glow-blue: 0 0 60px rgba(23, 37, 84, 0.10);
+  /* Marketing only */
+  --shadow-glow: 0 0 40px rgb(232 163 61 / 0.16);
+  --glow-amber:  0 0 60px rgb(232 163 61 / 0.18);
+  --glow-blue:   0 0 60px rgb(30 42 74 / 0.10);
+}
+
+/* Animation shortcuts. Not `static`: unused ones are tree-shaken.
+   fade-in / scale-in are fine in the app; the rest are marketing. */
+@theme {
+  --animate-fade-in:     fade-in 0.3s ease-out both;
+  --animate-fade-up:     fade-up 0.4s ease-out both;
+  --animate-fade-down:   fade-down 0.4s ease-out both;
+  --animate-slide-left:  slide-in-left 0.4s ease-out both;
+  --animate-slide-right: slide-in-right 0.4s ease-out both;
+  --animate-scale-in:    scale-in 0.2s ease-out both;
+  --animate-float:       float 3s ease-in-out infinite;
+  --animate-pulse-glow:  pulse-glow 2s ease-in-out infinite;
 }
 
 
 /* ═══════════════════════════════════════════════════════════════
-   2. DARK MODE — Deep & Warm
+   2. TOKENS — DARK (warm charcoal)
+   One dark language: dark mode, .theme-dark and .market-section
+   share it, so shadcn components dropped into the market/control
+   room render dark without per-component overrides.
+
+   Surface ramp (hue ≈ 30°, chroma ≈ 2%). Dark elevation = lighter.
+   Measured steps: page→card 1.09, card→elevated 1.12, card→muted 1.19.
+   Chrome (sidebar) sits BETWEEN page and card, so content cards read
+   as the raised layer, not the navigation.
+     #0D0C0B page · #121110 sidebar · #191716 card · #1F1D1B hover/subtle
+     #242120 elevated · #2A2623 muted · #2F2B28 border · #45403B strong
+   To retint the whole dark theme, edit only this ramp.
    ═══════════════════════════════════════════════════════════════ */
 
-.dark {
+.dark,
+.theme-dark,
+.market-section {
+  color-scheme: dark;
 
-  /* ─────────────────────────────────────────────────────────────
-     SURFACES
-     ───────────────────────────────────────────────────────────── */
+  /* Surfaces */
+  --color-background:          #0D0C0B;
+  --color-background-elevated: #242120;
+  --color-background-subtle:   #1F1D1B;
 
-  --color-background: #0B1120;
-  --color-background-elevated: #111827;
-  --color-background-subtle: #172033;
+  --color-card:                #191716;
+  --color-card-foreground:     #F5F3EF;
+  --color-card-border:         #2F2B28;   /* == border */
 
+  --color-popover:             #242120;
+  --color-popover-foreground:  #F5F3EF;
 
-  /* ─────────────────────────────────────────────────────────────
-     TEXT HIERARCHY
-     ───────────────────────────────────────────────────────────── */
+  /* Text — all ≥5.5:1 on every surface above */
+  --color-foreground:          #F5F3EF;
+  --color-foreground-muted:    #CFC9C0;
+  --color-foreground-subtle:   #A39C93;
 
-  --color-foreground: #F8FAFC;
-  --color-foreground-muted: #CBD5E1;
-  --color-foreground-subtle: #94A3B8;
+  --color-muted:               #2A2623;
+  --color-muted-foreground:    #CFC9C0;
+  --color-secondary:           #2A2623;
+  --color-secondary-foreground:#F5F3EF;
+  --color-secondary-hover:     #34302C;   /* …lighter on hover in dark */
 
+  /* Structure */
+  --color-border-subtle:       #242120;
+  --color-border:              #2F2B28;
+  --color-border-strong:       #45403B;
+  --color-input:               #77706A;   /* text-field edge: 3.7:1 on card, 3.3:1 on elevated */
+  --color-ring:                #9DB0EB;
 
-  /* ─────────────────────────────────────────────────────────────
-     CARDS
-     ───────────────────────────────────────────────────────────── */
+  /* Brand — tamed blue: 5.8:1 with white text. As TEXT or icon on
+     dark it is only ~3.1:1, so text/links use `primary-text`
+     (`text-primary` on dark fails AA — use `text-primary-text`). */
+  --color-primary:             #4A5FB8;
+  --color-primary-foreground:  #FFFFFF;
+  --color-primary-text:        #A9BCF2;   /* as text on dark: 8.5–9.5:1 */
+  --color-primary-hover:       #5569C2;   /* white text 5.0:1 */
 
-  --color-card: #111827;
-  --color-card-foreground: #F8FAFC;
-  --color-card-border: #263244;
+  /* Selection */
+  --color-selected:            #1E2740;
+  --color-selected-foreground: #E6ECFB;
 
+  /* Segmented controls: track is sunken, active is raised */
+  --color-segment-track:       #0D0C0B;
+  --color-segment-active:      #2A2623;
 
-  /* ─────────────────────────────────────────────────────────────
-     UI
-     ───────────────────────────────────────────────────────────── */
+  /* Signal */
+  --color-signal:              #E8A33D;
+  --color-signal-foreground:   #1C1917;
+  --color-signal-soft:         #3A2A0E;
+  --color-signal-text:         #F0B85A;
+  --color-signal-subtle:       rgb(232 163 61 / 0.12);
 
-  --color-muted: #1E293B;
-  --color-muted-foreground: #CBD5E1;
+  /* Accent — neutral hover/selected surface (see the light block).
+     1.2:1 over popover/card: visible without shouting. */
+  --color-accent:              #322E2B;
+  --color-accent-foreground:   #F5F3EF;
+  --color-accent-light:        #3A2A0E;   /* legacy == signal-soft */
+  --color-accent-dark:         #F0B85A;   /* legacy == signal-text */
+  --color-accent-subtle:       rgb(232 163 61 / 0.12);
 
-  --color-border: #273449;
-  --color-input: #334155;
-  --color-ring: #F59E0B;              /* Amber -- same as light, stays vivid on dark */
+  /* Status — opaque tints (toasts sit over content) */
+  --color-success:             #22C55E;
+  --color-success-foreground:  #052E16;
+  --color-success-bg:          #0F2E1F;
 
+  --color-warning:             #F59E0B;
+  --color-warning-foreground:  #1C1917;
+  --color-warning-bg:          #33230B;
 
-  /* ─────────────────────────────────────────────────────────────
-     BRAND — Different Luminance for Dark Mode
-     ───────────────────────────────────────────────────────────── */
+  --color-danger:              #F87171;   /* was #EF4444: 4.4:1 on its tint (failed AA) */
+  --color-danger-foreground:   #1A0A0A;
+  --color-danger-bg:           #351515;
 
-  --color-primary: #3B5CCC;             /* Lighter navy — visible */
-  --color-primary-foreground: #FFFFFF;
+  --color-destructive:            #F87171;
+  --color-destructive-foreground: #1A0A0A;
+  --color-destructive-bg:         #351515;
 
-  --color-accent: #F59E0B;
-  --color-accent-foreground: #111827;
-  --color-accent-subtle: #F59E0B14;
+  --color-info:                #60A5FA;
+  --color-info-foreground:     #0A1526;
+  --color-info-bg:             #10233F;
 
+  --color-active:             #3B82F6;
+  --color-active-foreground:  #FFFFFF;
+  --color-active-hover:       #2563EB;
 
-  /* ─────────────────────────────────────────────────────────────
-     STATUS
-     ───────────────────────────────────────────────────────────── */
+  /* Domain */
+  --color-flock:               #1E1B4B;
+  --color-flock-foreground:    #A5B4FC;
+  --color-health:              #134E4A;
+  --color-health-foreground:   #5EEAD4;
+  --color-production:          #431407;
+  --color-production-foreground:#FDBA74;
+  --color-market:              #422006;
+  --color-market-foreground:   #FDE047;
+  --color-finance:             #052E16;
+  --color-finance-foreground:  #86EFAC;
 
-  --color-success: #22C55E;
-  --color-success-foreground: #0A1A0A;
-  --color-success-bg: #14532D;
+  /* Charts — lightness and hue both vary, so series stay separable.
+     Closest pair is ≈70 RGB units (was ≈40 for chart-1 vs chart-4). */
+  --color-chart-1:             #7F98E6;
+  --color-chart-2:             #E27FB2;
+  --color-chart-3:             #2DD4BF;
+  --color-chart-4:             #CDB8F7;
+  --color-chart-5:             #C4BDB3;
+  --color-chart-6:             #D4915C;
+  --color-chart-reference:     #A8A198;
 
-  --color-warning: #F59E0B;
-  --color-warning-foreground: #1A1A0A;
-  --color-warning-bg: #713F12;
+  --color-chart-grid:          #2A2623;
+  --color-chart-axis:          #A39C93;
 
-  --color-danger: #EF4444;
-  --color-danger-foreground: #1A0A0A;
-  --color-danger-bg: #7F1D1D;
+  --color-chart-seq-1:         #1E2740;
+  --color-chart-seq-2:         #2F4080;
+  --color-chart-seq-3:         #4A62B8;
+  --color-chart-seq-4:         #7F98E6;
+  --color-chart-seq-5:         #BCCBF5;
 
+  /* Tables */
+  --color-table-header:        #1D1B19;
+  --color-table-hover:         #1F1D1B;
 
-  /* ─────────────────────────────────────────────────────────────
-     DOMAIN COLORS
-     ───────────────────────────────────────────────────────────── */
+  /* Sidebar */
+  --color-sidebar:                     #121110;
+  --color-sidebar-foreground:          #F5F3EF;
+  --color-sidebar-primary:             #4A5FB8;
+  --color-sidebar-primary-foreground:  #FFFFFF;
+  --color-sidebar-accent:              #1F1D1B;
+  --color-sidebar-accent-foreground:   #F5F3EF;
+  --color-sidebar-border:              #2F2B28;
+  --color-sidebar-ring:                #9DB0EB;
 
-  --color-flock: #1E1B4B;
-  --color-flock-foreground: #A5B4FC;
+  --color-scrim:               rgb(0 0 0 / 0.75);
 
-  --color-health: #134E4A;
-  --color-health-foreground: #5EEAD4;
+  /* Glass */
+  --color-glass:               rgb(25 23 22 / 0.72);
+  --color-glass-border:        rgb(255 255 255 / 0.08);
+  --color-glass-shadow:        rgb(0 0 0 / 0.40);
 
-  --color-production: #431407;
-  --color-production-foreground: #FDBA74;
+  /* Shadows are nearly invisible on dark; borders do the work */
+  --shadow-xs:  0 1px 1px rgb(0 0 0 / 0.30);
+  --shadow-sm:  0 1px 2px rgb(0 0 0 / 0.35);
+  --shadow-md:  0 4px 12px -2px rgb(0 0 0 / 0.40);
+  --shadow-lg:  0 12px 28px -6px rgb(0 0 0 / 0.45);
+  --shadow-xl:  0 20px 44px -10px rgb(0 0 0 / 0.50);
+  --shadow-2xl: 0 32px 64px -16px rgb(0 0 0 / 0.55);
 
-  --color-market: #422006;
-  --color-market-foreground: #FDE047;
-
-  --color-finance: #052E16;
-  --color-finance-foreground: #86EFAC;
-
-
-  /* ─────────────────────────────────────────────────────────────
-     GLASS
-     ───────────────────────────────────────────────────────────── */
-
-  --color-glass: rgba(17, 24, 39, 0.72);
-  --color-glass-border: rgba(148, 163, 184, 0.15);
-  --color-glass-shadow: rgba(0, 0, 0, 0.40);
-
-
-  /* ─────────────────────────────────────────────────────────────
-     SHADOWS
-     ───────────────────────────────────────────────────────────── */
-
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.30);
-  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.35);
-  --shadow-lg: 0 10px 30px rgba(0, 0, 0, 0.40);
-  --shadow-xl: 0 20px 50px rgba(0, 0, 0, 0.45);
-  --shadow-2xl: 0 30px 70px rgba(0, 0, 0, 0.50);
+  --shadow-overlay:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.08),
+    0 8px 20px -8px rgb(0 0 0 / 0.45),
+    0 24px 64px -12px rgb(0 0 0 / 0.55);
 }
 
 
-/* ───────────────────────────────────────────────────────────────
-   REST OF THE FILE — Base, Components, Animations, etc.
-   ─────────────────────────────────────────────────────────────── */
+/* ═══════════════════════════════════════════════════════════════
+   3. RAW VARIABLE ALIASES
+   Only for third-party code that reads --background, --border,
+   --chart-1 … (Sonner defaults, chart helpers). Tailwind utilities
+   use --color-*. Re-declared per dark scope so nested scopes
+   resolve correctly.
+   ═══════════════════════════════════════════════════════════════ */
 
-/* ── Base Styles ────────────────────────────────────────────── */
+:root,
+.dark,
+.theme-dark,
+.market-section {
+  --background:         var(--color-background);
+  --foreground:         var(--color-foreground);
+  --card:               var(--color-card);
+  --card-foreground:    var(--color-card-foreground);
+  --popover:            var(--color-popover);
+  --popover-foreground: var(--color-popover-foreground);
+  --primary:            var(--color-primary);
+  --primary-foreground: var(--color-primary-foreground);
+  --secondary:          var(--color-secondary);
+  --secondary-foreground: var(--color-secondary-foreground);
+  --muted:              var(--color-muted);
+  --muted-foreground:   var(--color-muted-foreground);
+  --accent:             var(--color-accent);
+  --accent-foreground:  var(--color-accent-foreground);
+  --destructive:        var(--color-destructive);
+  --border:             var(--color-border);
+  --input:              var(--color-input);
+  --ring:               var(--color-ring);
+  --radius:             var(--radius-lg);
+
+  --chart-1:            var(--color-chart-1);
+  --chart-2:            var(--color-chart-2);
+  --chart-3:            var(--color-chart-3);
+  --chart-4:            var(--color-chart-4);
+  --chart-5:            var(--color-chart-5);
+  --chart-6:            var(--color-chart-6);
+
+  --sidebar:                    var(--color-sidebar);
+  --sidebar-foreground:         var(--color-sidebar-foreground);
+  --sidebar-primary:            var(--color-sidebar-primary);
+  --sidebar-primary-foreground: var(--color-sidebar-primary-foreground);
+  --sidebar-accent:             var(--color-sidebar-accent);
+  --sidebar-accent-foreground:  var(--color-sidebar-accent-foreground);
+  --sidebar-border:             var(--color-sidebar-border);
+  --sidebar-ring:               var(--color-sidebar-ring);
+}
+
+:root { color-scheme: light; }
+
+
+/* ═══════════════════════════════════════════════════════════════
+   4. BASE
+   ═══════════════════════════════════════════════════════════════ */
 
 @layer base {
 
-  * {
+  /* v4 preflight defaults borders to currentColor */
+  *, ::after, ::before, ::backdrop, ::file-selector-button {
     border-color: var(--color-border);
   }
 
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--color-foreground-subtle) 45%, transparent) transparent;
+  }
+
   html {
-    font-size: 16px;
     scroll-behavior: smooth;
     scrollbar-gutter: stable;
     -webkit-font-smoothing: antialiased;
@@ -316,193 +576,331 @@
     background-color: var(--color-background);
     color: var(--color-foreground);
     font-family: var(--font-sans);
-    line-height: 1.6;
-    overflow-x: hidden;
-    transition:
-      background-color 0.3s ease,
-      color 0.3s ease;
+    line-height: 1.5;
+    overflow-x: clip;      /* not `hidden`: keeps position:sticky working */
   }
 
+  /* Buttons default to cursor:default in v4 */
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  /* App scale. Color is inherited, never forced: headings inside
+     cards, dialogs and dark sections take their container's color.
+     Tracking tightens with size: large type needs it, small type
+     gets harder to read with it. */
   h1, h2, h3, h4, h5, h6 {
-    color: var(--color-foreground);
-    font-weight: 700;
-    letter-spacing: -0.025em;
-    line-height: 1.15;
+    font-weight: 600;
+    line-height: 1.2;
+    text-wrap: balance;
   }
+  h1 { font-size: 2rem;     letter-spacing: -0.025em; }
+  h2 { font-size: 1.5rem;   letter-spacing: -0.02em; }
+  h3 { font-size: 1.25rem;  letter-spacing: -0.015em; }
+  h4 { font-size: 1.125rem; letter-spacing: -0.01em; }
+  h5 { font-size: 1rem;     letter-spacing: -0.005em; }
+  h6 { font-size: 0.875rem; letter-spacing: 0; }
 
-  h1 { font-size: clamp(2.5rem, 5vw, 4.5rem); }
-  h2 { font-size: clamp(2rem, 4vw, 3rem); }
-  h3 { font-size: clamp(1.5rem, 2.5vw, 2rem); }
-  h4 { font-size: clamp(1.25rem, 2vw, 1.5rem); }
-  h5 { font-size: 1.125rem; }
-  h6 { font-size: 1rem; }
+  /* Marketing scale: add class="marketing" to the landing layout.
+     Descendant selector outranks the bare h1–h4 rules above. */
+  .marketing h1 { font-size: clamp(2.5rem, 5vw, 4.5rem); font-weight: 700; letter-spacing: -0.03em; line-height: 1.08; }
+  .marketing h2 { font-size: clamp(2rem, 4vw, 3rem);     font-weight: 700; letter-spacing: -0.025em; line-height: 1.12; }
+  .marketing h3 { font-size: clamp(1.5rem, 2.5vw, 2rem); line-height: 1.15; }
+  .marketing h4 { font-size: clamp(1.25rem, 2vw, 1.5rem); }
 
-  a {
-    color: var(--color-primary);
-    text-decoration: none;
-    transition: color 150ms ease;
-  }
+  p, li { text-wrap: pretty; }
 
-  a:hover {
-    color: var(--color-accent);
-  }
-
-  button, input, textarea, select {
-    font-family: var(--font-sans);
+  /* Aligned digits in every table: columns of figures line up. */
+  table {
+    font-variant-numeric: tabular-nums;
   }
 
   ::selection {
-    background-color: rgba(245, 158, 11, 0.25);
+    background-color: color-mix(in srgb, var(--color-signal) 30%, transparent);
     color: var(--color-foreground);
   }
 
+  /* No border-radius here: it re-rounds every unclassed element on focus */
   :focus-visible {
     outline: 2px solid var(--color-ring);
     outline-offset: 2px;
-    border-radius: var(--radius-sm);
   }
 
-  ::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+  /* ── Form controls (placeholders: see the adapter, section 8) ── */
+  input, textarea {
+    caret-color: var(--color-primary-text);
   }
 
-  ::-webkit-scrollbar-track {
-    background: var(--color-background);
+  /* Native checkbox / radio / range / progress follow the brand */
+  input[type="checkbox"],
+  input[type="radio"],
+  input[type="range"],
+  progress {
+    accent-color: var(--color-primary);
   }
 
-  ::-webkit-scrollbar-thumb {
-    background: var(--color-muted);
-    border-radius: var(--radius-full);
+  /* Chrome autofill paints its own yellow/blue fill, which looks broken in
+     dark mode. Repaint it with the card surface. */
+  input:-webkit-autofill,
+  input:-webkit-autofill:hover,
+  input:-webkit-autofill:focus,
+  textarea:-webkit-autofill,
+  select:-webkit-autofill {
+    -webkit-text-fill-color: var(--color-foreground);
+    caret-color: var(--color-foreground);
+    -webkit-box-shadow: 0 0 0 1000px var(--color-card) inset;
+    transition: background-color 9999s ease-out 0s;
   }
+}
 
-  ::-webkit-scrollbar-thumb:hover {
-    background: var(--color-muted-foreground);
+/* Windows high-contrast / forced-colors: keep focus visible */
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight;
   }
 }
 
 
-/* ── Animations ──────────────────────────────────────────────── */
+/* ═══════════════════════════════════════════════════════════════
+   5. KEYFRAMES
+   ═══════════════════════════════════════════════════════════════ */
 
-@keyframes fade-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
+@keyframes fade-in         { from { opacity: 0 } to { opacity: 1 } }
+@keyframes fade-up         { from { opacity: 0; transform: translateY(12px) }  to { opacity: 1; transform: none } }
+@keyframes fade-down       { from { opacity: 0; transform: translateY(-12px) } to { opacity: 1; transform: none } }
+@keyframes slide-in-left   { from { opacity: 0; transform: translateX(-16px) } to { opacity: 1; transform: none } }
+@keyframes slide-in-right  { from { opacity: 0; transform: translateX(16px) }  to { opacity: 1; transform: none } }
+@keyframes scale-in        { from { opacity: 0; transform: scale(0.96) }       to { opacity: 1; transform: none } }
+@keyframes float           { 0%, 100% { transform: translateY(0) } 50% { transform: translateY(-8px) } }
+@keyframes pulse-glow      { 0%, 100% { opacity: 0.3; transform: scale(1) } 50% { opacity: 0.7; transform: scale(1.05) } }
+@keyframes shimmer         { 0% { background-position: -200% 0 } 100% { background-position: 200% 0 } }
+@keyframes dialog-in       { from { opacity: 0; transform: scale(0.96) translateY(8px) } to { opacity: 1; transform: none } }
+@keyframes overlay-in      { from { opacity: 0 } to { opacity: 1 } }
+
+
+/* ═══════════════════════════════════════════════════════════════
+   6. UTILITIES  (@utility, so hover:/md:/dark: variants work)
+   Text-align, sr-only, line-clamp, aspect-ratio, text-balance and
+   animate-ping are built into Tailwind and intentionally absent.
+   ═══════════════════════════════════════════════════════════════ */
+
+/* animation-delay-300 → 300ms; any integer works */
+@utility animation-delay-* {
+  animation-delay: calc(--value(integer) * 1ms);
 }
 
-@keyframes fade-up {
-  from { opacity: 0; transform: translateY(24px); }
-  to { opacity: 1; transform: translateY(0); }
+@utility animation-fill-forwards { animation-fill-mode: forwards; }
+@utility animation-fill-both     { animation-fill-mode: both; }
+
+/* Starts invisible until its animation runs. `animation-pending` is the
+   clearer name; `animation-visible` is kept so existing markup works. */
+@utility animation-pending       { opacity: 0; }
+@utility animation-visible       { opacity: 0; }
+
+@utility animate-shimmer {
+  background-size: 200% 100%;
+  animation: shimmer 2s ease-in-out infinite;
 }
 
-@keyframes fade-down {
-  from { opacity: 0; transform: translateY(-24px); }
-  to { opacity: 1; transform: translateY(0); }
+/* Aligned digits in columns, stats and chart axes. */
+@utility numeric {
+  font-variant-numeric: tabular-nums;
 }
 
-@keyframes slide-in-left {
-  from { opacity: 0; transform: translateX(-30px); }
-  to { opacity: 1; transform: translateX(0); }
+/* Hide the scrollbar on horizontally scrolling chip rows (period selectors,
+   filter bars on phones) without losing scrolling. */
+@utility scrollbar-none {
+  scrollbar-width: none;
+  &::-webkit-scrollbar { display: none; }
 }
 
-@keyframes slide-in-right {
-  from { opacity: 0; transform: translateX(30px); }
-  to { opacity: 1; transform: translateX(0); }
+/* Notch / home-indicator padding. Needs viewport-fit=cover in the viewport meta. */
+@utility pt-safe { padding-top: env(safe-area-inset-top, 0px); }
+@utility pb-safe { padding-bottom: env(safe-area-inset-bottom, 0px); }
+
+/* Marketing page container */
+@utility container-custom {
+  width: 100%;
+  max-width: 1280px;
+  margin-inline: auto;
+  padding-inline: 1.5rem;
+
+  @media (min-width: 640px)  { padding-inline: 2rem; }
+  @media (min-width: 1024px) { padding-inline: 3rem; }
 }
 
-@keyframes scale-in {
-  from { opacity: 0; transform: scale(0.9); }
-  to { opacity: 1; transform: scale(1); }
+/* App page container. Tighter gutters on phones: dense data needs the width. */
+@utility dashboard-container {
+  width: 100%;
+  max-width: 1440px;
+  margin-inline: auto;
+  padding-inline: 1rem;
+
+  @media (min-width: 640px)  { padding-inline: 1.5rem; }
+  @media (min-width: 1024px) { padding-inline: 2rem; }
+  @media (min-width: 1536px) { padding-inline: 3rem; }
 }
 
-@keyframes float {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-8px); }
+/* ── Marketing decoration ──────────────────────────────────────
+   Candidate to extract into a marketing-only stylesheet imported by
+   the landing layout. Do not use inside the app UI. */
+@utility text-gradient {
+  background: linear-gradient(135deg, #FBBF24, #E8A33D, #D97706);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
 }
-
-@keyframes pulse-glow {
-  0%, 100% { opacity: 0.4; transform: scale(1); }
-  50% { opacity: 0.8; transform: scale(1.05); }
-}
-
-@keyframes shimmer {
-  0% { background-position: -200% 0; }
-  100% { background-position: 200% 0; }
-}
-
-@keyframes ping {
-  75%, 100% { transform: scale(2); opacity: 0; }
-}
-
-
-/* ── Utilities ───────────────────────────────────────────────── */
-
-@layer utilities {
-
-  .animate-fade-in { animation: fade-in 0.6s ease forwards; }
-  .animate-fade-up { animation: fade-up 0.7s ease forwards; }
-  .animate-fade-down { animation: fade-down 0.7s ease forwards; }
-  .animate-slide-left { animation: slide-in-left 0.6s ease forwards; }
-  .animate-slide-right { animation: slide-in-right 0.6s ease forwards; }
-  .animate-scale-in { animation: scale-in 0.5s ease forwards; }
-  .animate-float { animation: float 3s ease-in-out infinite; }
-  .animate-pulse-glow { animation: pulse-glow 2s ease-in-out infinite; }
-  .animate-shimmer {
-    background-size: 200% 100%;
-    animation: shimmer 3s ease-in-out infinite;
-  }
-  .animate-ping { animation: ping 2s cubic-bezier(0, 0, 0.2, 1) infinite; }
-
-  .animation-delay-100 { animation-delay: 0.1s; }
-  .animation-delay-200 { animation-delay: 0.2s; }
-  .animation-delay-300 { animation-delay: 0.3s; }
-  .animation-delay-400 { animation-delay: 0.4s; }
-  .animation-delay-500 { animation-delay: 0.5s; }
-  .animation-delay-600 { animation-delay: 0.6s; }
-  .animation-delay-700 { animation-delay: 0.7s; }
-  .animation-delay-800 { animation-delay: 0.8s; }
-
-  .animation-fill-forwards { animation-fill-mode: forwards; }
-  .animation-fill-both { animation-fill-mode: both; }
-  .animation-visible { opacity: 0; }
-
-  .text-balance { text-wrap: balance; }
-
-  .sr-only {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    padding: 0;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0, 0, 0, 0);
-    white-space: nowrap;
-    border-width: 0;
-  }
-
-  .line-clamp-2 {
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-
-  .line-clamp-3 {
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-
-  .aspect-video { aspect-ratio: 16 / 9; }
-  .aspect-square { aspect-ratio: 1 / 1; }
+/* Legacy alias */
+@utility text-gradient-hero {
+  background: linear-gradient(135deg, #FBBF24 0%, #E8A33D 50%, #D97706 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
 }
 
 
-/* ── Components ──────────────────────────────────────────────── */
+/* ═══════════════════════════════════════════════════════════════
+   7. COMPONENT PRIMITIVES
+   ═══════════════════════════════════════════════════════════════ */
 
 @layer components {
 
-  /* Glass */
+  /* Card — static. Hover elevation is opt-in: a card that lifts on
+     hover promises a click. */
+  .card {
+    background: var(--color-card);
+    color: var(--color-card-foreground);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-xs);
+  }
+
+  .card-interactive {
+    transition:
+      box-shadow var(--duration-base) var(--ease-standard),
+      border-color var(--duration-base) var(--ease-standard);
+  }
+  @media (hover: hover) {
+    .card-interactive:hover {
+      box-shadow: var(--shadow-md);
+      border-color: var(--color-border-strong);
+    }
+  }
+
+  /* Legacy — migrate to .card / .card-interactive. Now the same radius
+     and base shadow as .card, so there is one card look. */
+  .card-premium {
+    background: var(--color-card);
+    color: var(--color-card-foreground);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-xs);
+    transition: box-shadow var(--duration-base) var(--ease-standard);
+  }
+  @media (hover: hover) {
+    .card-premium:hover { box-shadow: var(--shadow-md); }
+  }
+
+  /* Segmented control — period selectors, view toggles. The SELECTED chip is
+     the raised one in both modes (white on stone; lighter than the track in
+     dark). Works with any "on" signal: data-state=active|on,
+     aria-pressed|selected|checked=true, or .is-active.
+       <div class="segmented"><button class="segmented-item" …> */
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    background: var(--color-segment-track);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+  }
+  .segmented-item {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 1.75rem;
+    padding-inline: 0.625rem;
+    font-size: var(--text-label);
+    line-height: 1;
+    font-weight: 500;
+    white-space: nowrap;
+    color: var(--color-foreground-muted);
+    border: 1px solid transparent;
+    border-radius: calc(var(--radius-lg) - 2px);
+    transition:
+      color var(--duration-fast) var(--ease-standard),
+      background-color var(--duration-fast) var(--ease-standard),
+      border-color var(--duration-fast) var(--ease-standard);
+  }
+  @media (hover: hover) {
+    .segmented-item:hover:not(.is-active, [data-state="active"], [data-state="on"],
+      [aria-pressed="true"], [aria-selected="true"], [aria-checked="true"]) {
+      color: var(--color-foreground);
+    }
+  }
+  .segmented-item.is-active,
+  .segmented-item[data-state="active"],
+  .segmented-item[data-state="on"],
+  .segmented-item[aria-pressed="true"],
+  .segmented-item[aria-selected="true"],
+  .segmented-item[aria-checked="true"] {
+    background: var(--color-segment-active);
+    border-color: var(--color-border-strong);
+    color: var(--color-foreground);
+    box-shadow: var(--shadow-xs);
+  }
+
+  /* Period-over-period change pill. Colour = favorable / unfavorable for the
+     farmer, NOT up / down: rising mortality is unfavorable, rising egg
+     production is favorable. */
+  .delta {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.0625rem 0.375rem;
+    border-radius: var(--radius-md);
+    font-size: var(--text-caption);
+    line-height: 1rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    background: var(--color-background-subtle);
+    color: var(--color-foreground-muted);
+  }
+  .delta-favorable   { background: var(--color-success-bg); color: var(--color-success); }
+  .delta-unfavorable { background: var(--color-danger-bg);  color: var(--color-danger); }
+
+  /* Recharts defaults. SVG presentation attributes (stroke="#ccc") lose to
+     any CSS, so these restyle stock charts; styled chart wrappers that set
+     their own utilities still win (this is the components layer). */
+  .recharts-cartesian-grid line,
+  .recharts-cartesian-axis-line,
+  .recharts-cartesian-axis-tick-line {
+    stroke: var(--color-chart-grid);
+  }
+  .recharts-cartesian-axis-tick-value {
+    fill: var(--color-chart-axis);
+    font-size: var(--text-caption);
+  }
+  .recharts-reference-line line {
+    stroke: var(--color-chart-reference);
+  }
+
+  /* Recessed surface — filters, chart wells, secondary info in cards */
+  .surface-inset {
+    background: var(--color-background-subtle);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-lg);
+    box-shadow: inset 0 1px 2px rgb(28 25 23 / 0.04);
+  }
+  :is(.dark, .theme-dark, .market-section) .surface-inset {
+    background: rgb(0 0 0 / 0.22);
+    border-color: rgb(255 255 255 / 0.05);
+    box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.30);
+  }
+
+  /* Glass — marketing surfaces over imagery/gradients only */
   .glass {
     background: var(--color-glass);
     backdrop-filter: blur(16px);
@@ -510,172 +908,386 @@
     border: 1px solid var(--color-glass-border);
     box-shadow: 0 8px 32px -8px var(--color-glass-shadow);
   }
-
   .glass-hover {
-    transition: all 0.3s ease;
+    transition:
+      border-color var(--duration-base) var(--ease-standard),
+      box-shadow var(--duration-base) var(--ease-standard);
+  }
+  @media (hover: hover) {
+    .glass-hover:hover {
+      border-color: color-mix(in srgb, var(--color-signal) 30%, transparent);
+      box-shadow: 0 12px 48px -12px var(--color-glass-shadow);
+    }
   }
 
-  .glass-hover:hover {
-    border-color: rgba(245, 158, 11, 0.25);
-    transform: translateY(-2px);
-    box-shadow: 0 12px 48px -12px var(--color-glass-shadow);
-  }
-
-
-  /* Cards */
-  .card-premium {
-    background: var(--color-card);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-xl);
-    box-shadow: var(--shadow-md);
-    transition: all 0.3s ease;
-  }
-
-  .card-premium:hover {
-    transform: translateY(-2px);
-    box-shadow: var(--shadow-xl);
-  }
-
-
-  /* Gradients */
-  .text-gradient {
-    background: linear-gradient(135deg, #FBBF24, #F59E0B, #D97706);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-  }
-
-  .text-gradient-hero {
-    background: linear-gradient(135deg, #FBBF24 0%, #F59E0B 50%, #D97706 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-  }
-
-
-  /* Status Dot */
+  /* Status dot — color via currentColor. Only .online pulses (it
+     means "live"); a table of pulsing dots is noise. */
   .status-dot {
+    position: relative;
     display: inline-block;
+    flex: none;
     width: 8px;
     height: 8px;
-    border-radius: 50%;
-    position: relative;
+    border-radius: 9999px;
+    background: currentColor;
+    color: var(--color-foreground-subtle);
   }
-
   .status-dot::after {
-    content: '';
+    content: "";
     position: absolute;
-    inset: -2px;
-    border-radius: 50%;
-    animation: pulse-glow 2s ease-in-out infinite;
+    inset: -3px;
+    border-radius: inherit;
+    background: currentColor;
+    opacity: 0.2;
   }
+  .status-dot.online  { color: var(--color-success); }
+  .status-dot.warning { color: var(--color-warning); }
+  .status-dot.danger  { color: var(--color-danger); }
+  .status-dot.info    { color: var(--color-info); }
+  .status-dot.online::after { animation: pulse-glow 2s ease-in-out infinite; }
 
-  .status-dot.online { background: var(--color-success); }
-  .status-dot.online::after { background: var(--color-success); opacity: 0.3; }
-  .status-dot.warning { background: var(--color-warning); }
-  .status-dot.warning::after { background: var(--color-warning); opacity: 0.3; }
-
-
-  /* Container */
-  .container-custom {
-    width: 100%;
-    max-width: 1280px;
-    margin-inline: auto;
-    padding-inline: 1.5rem;
-  }
-
-  @media (min-width: 640px) {
-    .container-custom { padding-inline: 2rem; }
-  }
-
-  @media (min-width: 1024px) {
-    .container-custom { padding-inline: 3rem; }
-  }
-
-
-  /* Hero Glows */
+  /* Hero glows — marketing only. Large blurred layers are costly on
+     mid-range phones, so they are dropped below 640px. */
   .hero-glow {
     position: absolute;
     border-radius: 50%;
     filter: blur(80px);
     pointer-events: none;
   }
-
   .hero-glow-amber {
     width: 600px;
     height: 600px;
-    background: radial-gradient(circle, rgba(245, 158, 11, 0.15), transparent 70%);
+    background: radial-gradient(circle, color-mix(in srgb, var(--color-signal) 16%, transparent), transparent 70%);
   }
-
   .hero-glow-blue {
     width: 500px;
     height: 500px;
-    background: radial-gradient(circle, rgba(23, 37, 84, 0.10), transparent 70%);
+    background: radial-gradient(circle, color-mix(in srgb, var(--color-primary) 12%, transparent), transparent 70%);
+  }
+  @media (max-width: 639px) {
+    .hero-glow { display: none; }
   }
 
-
-  /* Market Section */
+  /* Market / control room. Tokens above flip to dark inside it, so
+     shadcn components need no overrides (portaled ones excepted —
+     see the note in the file header). */
   .market-section {
     background: var(--color-market-bg);
     color: var(--color-market-text);
   }
-
   .market-card {
     background: var(--color-market-card-bg);
-    border: 1px solid var(--color-market-border);
-    border-radius: var(--radius-lg);
     color: var(--color-market-text);
+    border: 1px solid var(--color-market-border);
+    border-radius: var(--radius-xl);
   }
 
-
-  /* Generic Card */
-  .card {
-    background: var(--color-card);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-sm);
-    transition: box-shadow 200ms ease, transform 200ms ease;
+  /* Dialog — tokens flip per scope, so no .dark overrides are needed. */
+  .dialog-overlay {
+    background-color: var(--color-scrim);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    animation: overlay-in var(--duration-base) ease-out;
   }
 
-  .card:hover {
-    box-shadow: var(--shadow-md);
+  .dialog-content {
+    background: var(--color-background-elevated);
+    color: var(--color-foreground);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-overlay);
+    animation: dialog-in var(--duration-base) ease-out;
   }
 }
 
 
-/* ── Reduced Motion ──────────────────────────────────────────── */
+/* ═══════════════════════════════════════════════════════════════
+   8. SHADCN ADAPTER
+   Lives in the `adapter` layer, which outranks Tailwind's utilities,
+   so it can normalise stock shadcn recipes without editing
+   components/ui. Selectors use the data-slot / data-variant /
+   data-state attributes shadcn emits, so components added later with
+   the CLI inherit these fixes. Anything not matched is left alone.
 
+   Covers: placeholders · text fields · checkbox/radio · button
+   variants · dialogs, sheets, drawers · tables · touch targets.
+   Hover rules sit inside (hover: hover) so taps never leave a
+   sticky hover on phones.
+
+   Deliberately NOT adapted: Tabs and ToggleGroup (underline vs
+   segmented can't be told apart from CSS). Use `.segmented` /
+   `.segmented-item` for segmented controls.
+   ═══════════════════════════════════════════════════════════════ */
+
+@layer adapter {
+
+  /* Placeholders: one quiet tier, clearly different from typed text.
+     (Stock `placeholder:text-muted-foreground` is as bright as a value.) */
+  ::placeholder {
+    color: var(--color-foreground-subtle);
+    opacity: 1;                       /* Firefox dims placeholders by default */
+  }
+  [data-slot="select-trigger"][data-placeholder] {
+    color: var(--color-foreground-subtle);
+  }
+
+    /* Tabs ────────────────────────────────────────────────────────── */
+  /* Style the trigger's active state via data-state (Radix emits
+     data-state="active" on the selected trigger). The design system's
+     segmented look: neutral track, raised chip for the active tab. */
+
+  [data-slot="tabs-list"] {
+    background-color: var(--color-segment-track);
+    border: 1px solid var(--color-border);
+    padding: 2px;
+    border-radius: var(--radius-lg);
+    height: auto;
+    gap: 2px;
+  }
+
+  [data-slot="tabs-trigger"] {
+    height: 1.75rem;
+    padding-inline: 0.625rem;
+    border: 1px solid transparent;
+    border-radius: calc(var(--radius-lg) - 2px);
+    background: transparent;
+    color: var(--color-foreground-muted);
+    font-size: var(--text-label);
+    font-weight: 500;
+    box-shadow: none;
+  }
+
+  @media (hover: hover) {
+    [data-slot="tabs-trigger"]:not([data-state="active"]):hover {
+      color: var(--color-foreground);
+    }
+  }
+
+  [data-slot="tabs-trigger"][data-state="active"] {
+    background: var(--color-segment-active);
+    border-color: var(--color-border-strong);
+    color: var(--color-foreground);
+    box-shadow: var(--shadow-xs);
+  }
+
+  [data-slot="tabs-trigger"]:focus-visible {
+    outline: 2px solid var(--color-ring);
+    outline-offset: 2px;
+  }
+
+  /* Text fields: edge only, no tinted fill.
+     `--color-input` is a 3:1 border (WCAG 1.4.11). Stock dark mode also
+     derives the FILL from it (`dark:bg-input/30`), which stacks a grey
+     well on top of a bright edge. The border still comes from the token. */
+  [data-slot="input"],
+  [data-slot="textarea"],
+  [data-slot="select-trigger"] {
+    background-color: transparent;
+  }
+  [data-slot="input"]:disabled,
+  [data-slot="textarea"]:disabled,
+  [data-slot="select-trigger"][data-disabled] {
+    background-color: var(--color-muted);
+  }
+
+  /* Unchecked checkbox / radio: same rule */
+  [data-slot="checkbox"]:not([data-state="checked"]):not([data-state="indeterminate"]),
+  [data-slot="radio-group-item"]:not([data-state="checked"]) {
+    background-color: transparent;
+  }
+
+  /* Buttons ─────────────────────────────────────────────────────── */
+
+  /* Default: stock only hovers anchors (`[a]:hover`), so <button> has no
+     hover state at all. */
+  [data-slot="button"][data-variant="default"][aria-expanded="true"] {
+    background-color: var(--color-primary-hover);
+  }
+
+  /* Outline: a labeled button is identified by its label, so it does not
+     need the 3:1 field edge. One recipe for both modes. */
+  [data-slot="button"][data-variant="outline"] {
+    background-color: var(--color-card);
+    border-color: var(--color-border-strong);
+    color: var(--color-foreground);
+  }
+  [data-slot="button"][data-variant="outline"][aria-expanded="true"] {
+    background-color: var(--color-muted);
+  }
+  [data-slot="button"][data-variant="outline"]:focus-visible {
+    border-color: var(--color-ring);
+  }
+  [data-slot="button"][data-variant="outline"][aria-invalid="true"] {
+    border-color: var(--color-destructive);
+  }
+
+  /* Secondary: a neutral. (Was a second saturated blue.) */
+  [data-slot="button"][data-variant="secondary"] {
+    background-color: var(--color-secondary);
+    color: var(--color-secondary-foreground);
+  }
+  [data-slot="button"][data-variant="secondary"][aria-expanded="true"] {
+    background-color: var(--color-secondary-hover);
+  }
+
+  /* Link: on dark, `primary` is a fill colour (≈3:1 as text) */
+  [data-slot="button"][data-variant="link"] {
+    color: var(--color-primary-text);
+  }
+
+  /* `text-primary` anywhere in a dark scope gets the readable tint.
+     Skipped when the element sets its own dark: text colour. */
+  :is(.dark, .theme-dark, .market-section) .text-primary:not([class*="dark:text-"]) {
+    color: var(--color-primary-text);
+  }
+
+  /* Hover — only on devices that can hover */
+  @media (hover: hover) {
+    [data-slot="button"][data-variant="default"]:hover {
+      background-color: var(--color-primary-hover);
+    }
+    [data-slot="button"][data-variant="outline"]:hover {
+      background-color: var(--color-muted);
+    }
+    [data-slot="button"][data-variant="secondary"]:hover {
+      background-color: var(--color-secondary-hover);
+      color: var(--color-secondary-foreground);
+    }
+    [data-slot="select-trigger"]:hover:not([data-disabled]) {
+      background-color: var(--color-muted);
+    }
+    [data-slot="table-body"] [data-slot="table-row"]:hover:not([data-state="selected"]) {
+      background-color: var(--color-table-hover);
+    }
+  }
+
+  /* Overlays ────────────────────────────────────────────────────── */
+
+  /* Dialogs sit on the elevated surface. On a short screen a tall form
+     must scroll inside the dialog, or its submit button is unreachable. */
+  [data-slot="dialog-content"],
+  [data-slot="alert-dialog-content"] {
+    background-color: var(--color-background-elevated);
+    color: var(--color-foreground);
+    border-color: var(--color-border-strong);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-overlay);
+    max-height: calc(100dvh - 2rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  /* Sheets and drawers are overlays too. The shadcn Sidebar renders its
+     mobile panel as a sheet and marks it data-sidebar: leave that one alone. */
+  [data-slot="sheet-content"]:not([data-sidebar]),
+  [data-slot="drawer-content"] {
+    background-color: var(--color-background-elevated);
+    color: var(--color-foreground);
+    border-color: var(--color-border-strong);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  [data-slot="dialog-overlay"],
+  [data-slot="alert-dialog-overlay"],
+  [data-slot="sheet-overlay"],
+  [data-slot="drawer-overlay"] {
+    background-color: var(--color-scrim);
+  }
+
+  /* Tables ──────────────────────────────────────────────────────── */
+  /* Quiet header: 13px / 500 / muted. The data is the loud part. */
+  [data-slot="table-head"] {
+    color: var(--color-foreground-muted);
+    font-size: var(--text-label);
+    font-weight: 500;
+  }
+  [data-slot="table-header"] {
+    background-color: var(--color-table-header);
+  }
+  [data-slot="table-row"] {
+    border-color: var(--color-border-subtle);
+  }
+  [data-slot="table-row"][data-state="selected"] {
+    background-color: var(--color-selected);
+  }
+
+  /* Touch targets ───────────────────────────────────────────────── */
+  /* On touch screens the default 32px controls are small for thumbs
+     (and for use outdoors). min-height lifts them without fighting the
+     component's own h-* class. Compact xs/sm sizes are left alone. */
+  @media (pointer: coarse) {
+    [data-slot="button"]:where([data-size="default"], [data-size="lg"]) {
+      min-height: 2.5rem;
+    }
+    [data-slot="button"]:where([data-size="icon"], [data-size="icon-lg"]) {
+      min-width: 2.5rem;
+      min-height: 2.5rem;
+    }
+    [data-slot="input"],
+    [data-slot="select-trigger"]:not([data-size="sm"]) {
+      min-height: 2.5rem;
+    }
+  }
+}
+
+
+/* ═══════════════════════════════════════════════════════════════
+   9. MOTION, TRANSPARENCY & PRINT
+   ═══════════════════════════════════════════════════════════════ */
+
+/* Collapse durations instead of `animation: none`: elements that
+   start at opacity:0 (.animation-pending) must still reach their
+   end state, or they stay invisible for reduced-motion users. */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+  *, ::before, ::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
 
-  .animate-fade-in,
-  .animate-fade-up,
-  .animate-fade-down,
-  .animate-slide-left,
-  .animate-slide-right,
-  .animate-scale-in,
-  .animate-float,
-  .animate-pulse-glow,
-  .animate-shimmer,
-  .animate-ping {
-    animation: none !important;
+/* Users who ask for more contrast get stronger edges and quieter text
+   promoted a tier. Same literal-per-scope rule as the tokens above. */
+@media (prefers-contrast: more) {
+  :root {
+    --color-border:            #A8A296;
+    --color-card-border:       #A8A296;
+    --color-border-subtle:     #C9C3B7;
+    --color-border-strong:     #6B645E;
+    --color-input:             #6B645E;
+    --color-foreground-subtle: #57534E;
+  }
+  .dark,
+  .theme-dark,
+  .market-section {
+    --color-border:            #5A544E;
+    --color-card-border:       #5A544E;
+    --color-border-subtle:     #45403B;
+    --color-border-strong:     #77706A;
+    --color-input:             #A39C93;
+    --color-foreground-subtle: #CFC9C0;
   }
 }
 
-
-/* ── Print ───────────────────────────────────────────────────── */
+/* Users who ask for less transparency get solid surfaces. */
+@media (prefers-reduced-transparency: reduce) {
+  .glass {
+    background: var(--color-card);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .dialog-overlay {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
 
 @media print {
-  body {
-    background: #FFFFFF;
-    color: #000000;
-  }
+  body { background: #FFFFFF; color: #000000; }
   .no-print { display: none !important; }
+  .card, .card-premium, .market-card {
+    box-shadow: none;
+    break-inside: avoid;
+  }
 }

@@ -46,6 +46,13 @@ export class PasswordResetService {
       return genericResponse;
     }
 
+    if (!user.email) {
+      this.logger.warn(
+        `Password reset requested for user ${user.id} without an email address.`,
+      );
+      return genericResponse;
+    }
+
     /*
      * Invalidate previous unused reset tokens.
      *
@@ -153,6 +160,12 @@ export class PasswordResetService {
 
     if (!user) {
       throw new BadRequestException('Invalid or expired password reset link.');
+    }
+
+    if (!user.email) {
+      throw new BadRequestException(
+        'This account does not have an email address on file.',
+      );
     }
 
     const hashedPassword = await this.usersService.hashPassword(dto.password);

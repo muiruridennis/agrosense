@@ -1,0 +1,8 @@
+name: agrosense
+values:
+  - key: baseUrl
+    value: ''
+  - key: 'farmId '
+    value: ''
+  - key: flockId
+    value: ''

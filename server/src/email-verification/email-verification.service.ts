@@ -12,7 +12,7 @@ import { UsersService } from '../users/users.service';
 import { FeatureFlagsService } from '../feature-flags/feature-flags.service';
 import { EmailService } from '../email/email.service';
 import { EMAIL_CONFIRMATION } from './email-verification.constants';
-import { formatTimeDuration } from '../../utils/time-utils';
+import { formatTimeDuration } from '../common/utils/time-utils';
 
 @Injectable()
 export class EmailVerificationService {
@@ -112,6 +112,14 @@ export class EmailVerificationService {
     const user = await this.usersService.findByEmail(email);
 
     if (!user || user.isEmailVerified) {
+      return {
+        success: true,
+        message:
+          'If an unverified account exists for this email, a verification email has been sent.',
+      };
+    }
+
+    if (!user.email) {
       return {
         success: true,
         message:

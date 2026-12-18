@@ -29,7 +29,7 @@
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts",
     "**/*.mts",
-    "app/dashboard/farms/[farmId]/settings/pricing/components/PricingHistoryTable.tsx"
+    "app/dashboard/farms/[farmId]/lib/settings/pricing/components/PricingHistoryTable.tsx"
   ],
   "exclude": ["node_modules"]
 }

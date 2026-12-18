@@ -8,6 +8,10 @@ import {
   InsightSeverity,
 } from '../insight/insight.types';
 import {
+  InsightReading,
+  readInsight,
+} from '../insight/insight-reading.adapter';
+import {
   Recommendation,
   RecommendationAction,
   RecommendationCategory,
@@ -25,7 +29,7 @@ export class RecommendationService {
     flockId: string,
     farmId: string,
   ): Promise<Recommendation[]> {
-    const insights = await this.insightService.generateInsights(
+    const insights = await this.insightService.getFlockInsights(
       flockId,
       farmId,
     );
@@ -87,6 +91,7 @@ export class RecommendationService {
 
   private createRecommendationBase(
     insight: Insight,
+    reading: InsightReading,
     category: RecommendationCategory,
     priority: RecommendationPriority,
     title: string,
@@ -94,19 +99,6 @@ export class RecommendationService {
     actions: RecommendationAction[],
   ): Recommendation {
     const now = new Date();
-
-    const expectedValue = Number(insight.data.expected ?? 0);
-    const actualValue = Number(insight.data.actual ?? 0);
-
-    let comparison: 'equal' | 'above' | 'below';
-
-    if (actualValue === expectedValue) {
-      comparison = 'equal';
-    } else if (actualValue > expectedValue) {
-      comparison = 'above';
-    } else {
-      comparison = 'below';
-    }
 
     return {
       id: `rec-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
@@ -136,14 +128,16 @@ export class RecommendationService {
 
         dataPoints: [
           {
-            metric: insight.sourceMetric ?? insight.title,
-            value: actualValue,
-            threshold: expectedValue,
-            comparison,
+            metric: reading.metric ?? insight.title,
+            value: reading.observed,
+            threshold: reading.expected,
+            comparison: compareValues(reading.observed, reading.expected),
           },
         ],
 
-        confidence: insight.confidence ?? 80,
+        // v2 has no numeric confidence. 0 signals "do not display a
+        // number"; the tier is exposed via metadata.evidenceStrength.
+        confidence: 0,
 
         notes: insight.description,
       },
@@ -163,13 +157,12 @@ export class RecommendationService {
       metadata: {
         sourceCategory: insight.category,
         severity: insight.severity,
+        evidenceStrength: insight.evidenceStrength,
       },
     };
   }
 
-  private getUrgency(
-    priority: RecommendationPriority,
-  ): RecommendationUrgency {
+  private getUrgency(priority: RecommendationPriority): RecommendationUrgency {
     switch (priority) {
       case RecommendationPriority.CRITICAL:
         return RecommendationUrgency.NOW;
@@ -185,9 +178,7 @@ export class RecommendationService {
     }
   }
 
-  private getDueDate(
-    priority: RecommendationPriority,
-  ): Date | null {
+  private getDueDate(priority: RecommendationPriority): Date | null {
     const now = new Date();
 
     switch (priority) {
@@ -209,61 +200,48 @@ export class RecommendationService {
   // PRODUCTION
   // ═══════════════════════════════════════════════════════════════════════
 
-  private handleProductionInsight(
-    insight: Insight,
-  ): Recommendation | null {
+  private handleProductionInsight(insight: Insight): Recommendation | null {
+    const reading = readInsight(insight);
+    const actual = fmtPct(reading.observed);
+
     switch (insight.severity) {
       case InsightSeverity.LOW:
         return this.createRecommendationBase(
           insight,
+          reading,
           RecommendationCategory.PRODUCTION,
           RecommendationPriority.MEDIUM,
           'Monitor Production Performance',
-          `Production is ${insight.data.actual}%, at the minimum expected threshold. Monitor the flock closely for further decline.`,
+          `Production is ${actual}, at the minimum expected threshold. Monitor the flock closely for further decline.`,
           [
-            this.createAction(
-              'Review recent feed intake and feed quality',
-              1,
-            ),
-            this.createAction(
-              'Verify water availability and quality',
-              2,
-            ),
+            this.createAction('Review recent feed intake and feed quality', 1),
+            this.createAction('Verify water availability and quality', 2),
             this.createAction(
               'Monitor birds for signs of illness or stress',
               3,
             ),
-            this.createAction(
-              'Review recent management changes',
-              4,
-            ),
+            this.createAction('Review recent management changes', 4),
           ],
         );
 
       case InsightSeverity.MEDIUM:
         return this.createRecommendationBase(
           insight,
+          reading,
           RecommendationCategory.PRODUCTION,
           RecommendationPriority.HIGH,
           'Production Below Target',
-          `Production is ${insight.data.actual}%, which is below the expected minimum of ${insight.data.expected}%. The flock requires attention.`,
+          `Production is ${actual}, below the expected minimum of ${fmtPct(
+            reading.expected,
+          )}. The flock requires attention.`,
           [
-            this.createAction(
-              'Check feed quality and formulation',
-              1,
-            ),
-            this.createAction(
-              'Verify lighting schedule',
-              2,
-            ),
+            this.createAction('Check feed quality and formulation', 1),
+            this.createAction('Verify lighting schedule', 2),
             this.createAction(
               'Inspect birds for signs of disease or stress',
               3,
             ),
-            this.createAction(
-              'Review recent management changes',
-              4,
-            ),
+            this.createAction('Review recent management changes', 4),
           ],
         );
 
@@ -271,27 +249,16 @@ export class RecommendationService {
       case InsightSeverity.CRITICAL:
         return this.createRecommendationBase(
           insight,
+          reading,
           RecommendationCategory.PRODUCTION,
           RecommendationPriority.CRITICAL,
           'Critical Production Decline',
-          `Production has dropped to ${insight.data.actual}%. Immediate attention is required.`,
+          `Production has dropped to ${actual}. Immediate attention is required.`,
           [
-            this.createAction(
-              'Conduct an urgent health inspection',
-              1,
-            ),
-            this.createAction(
-              'Check feed quality and availability',
-              2,
-            ),
-            this.createAction(
-              'Check water supply and quality',
-              3,
-            ),
-            this.createAction(
-              'Review vaccination and health records',
-              4,
-            ),
+            this.createAction('Conduct an urgent health inspection', 1),
+            this.createAction('Check feed quality and availability', 2),
+            this.createAction('Check water supply and quality', 3),
+            this.createAction('Review vaccination and health records', 4),
             this.createAction(
               'Contact a veterinarian if health problems are suspected',
               5,
@@ -308,103 +275,71 @@ export class RecommendationService {
   // FEED
   // ═══════════════════════════════════════════════════════════════════════
 
-  private handleFeedInsight(
-    insight: Insight,
-  ): Recommendation | null {
-    const actual = Number(insight.data.actual ?? 0);
-    const minimum = Number(insight.data.expectedRange?.min ?? 0);
-    const maximum = Number(insight.data.expectedRange?.max ?? 0);
+  private handleFeedInsight(insight: Insight): Recommendation | null {
+    const reading = readInsight(insight);
+    const actual = reading.observed;
+    const range = reading.expectedRange;
+    const min = range?.min ?? null;
+    const max = range?.max ?? null;
 
-    const isLow = actual < minimum;
     const isZero = actual === 0;
+    const isLow = actual != null && min != null && actual < min;
+    const isHigh = actual != null && max != null && actual > max;
 
-    if (
-      insight.severity === InsightSeverity.CRITICAL ||
-      isZero
-    ) {
+    if (insight.severity === InsightSeverity.CRITICAL || isZero) {
       return this.createRecommendationBase(
         insight,
+        reading,
         RecommendationCategory.FEED,
         RecommendationPriority.CRITICAL,
         'Critical Feed Intake Problem',
         'The flock has recorded zero feed consumption. This requires immediate verification.',
         [
-          this.createAction(
-            'Verify that feed is available',
-            1,
-          ),
-          this.createAction(
-            'Check feeder accessibility and condition',
-            2,
-          ),
-          this.createAction(
-            'Verify that birds have access to the feeders',
-            3,
-          ),
-          this.createAction(
-            'Check water availability',
-            4,
-          ),
-          this.createAction(
-            'Inspect birds for signs of illness or stress',
-            5,
-          ),
+          this.createAction('Verify that feed is available', 1),
+          this.createAction('Check feeder accessibility and condition', 2),
+          this.createAction('Verify that birds have access to the feeders', 3),
+          this.createAction('Check water availability', 4),
+          this.createAction('Inspect birds for signs of illness or stress', 5),
         ],
       );
     }
 
-    if (insight.severity === InsightSeverity.MEDIUM) {
-      if (isLow) {
-        return this.createRecommendationBase(
-          insight,
-          RecommendationCategory.FEED,
-          RecommendationPriority.MEDIUM,
-          'Low Feed Intake Detected',
-          `Feed intake is ${actual.toFixed(1)}g/bird/day, below the expected minimum of ${minimum}g/bird/day.`,
-          [
-            this.createAction(
-              'Check feeder accessibility and spacing',
-              1,
-            ),
-            this.createAction(
-              'Verify feed quality and freshness',
-              2,
-            ),
-            this.createAction(
-              'Observe bird behavior during feeding',
-              3,
-            ),
-            this.createAction(
-              'Check for signs of illness affecting appetite',
-              4,
-            ),
-          ],
-        );
-      }
-
+    if (insight.severity === InsightSeverity.MEDIUM && isLow) {
       return this.createRecommendationBase(
         insight,
+        reading,
+        RecommendationCategory.FEED,
+        RecommendationPriority.MEDIUM,
+        'Low Feed Intake Detected',
+        `Feed intake is ${fmtNum(
+          actual,
+          'g/bird/day',
+        )}, below the expected minimum of ${fmtNum(min, 'g/bird/day')}.`,
+        [
+          this.createAction('Check feeder accessibility and spacing', 1),
+          this.createAction('Verify feed quality and freshness', 2),
+          this.createAction('Observe bird behavior during feeding', 3),
+          this.createAction('Check for signs of illness affecting appetite', 4),
+        ],
+      );
+    }
+
+    if (insight.severity === InsightSeverity.MEDIUM && isHigh) {
+      return this.createRecommendationBase(
+        insight,
+        reading,
         RecommendationCategory.FEED,
         RecommendationPriority.MEDIUM,
         'High Feed Intake Detected',
-        `Feed intake is ${actual.toFixed(1)}g/bird/day, above the expected maximum of ${maximum}g/bird/day.`,
+        `Feed intake is ${fmtNum(
+          actual,
+          'g/bird/day',
+        )}, above the expected maximum of ${fmtNum(max, 'g/bird/day')}.`,
         [
-          this.createAction(
-            'Check for feed spillage and wastage',
-            1,
-          ),
-          this.createAction(
-            'Verify feed formulation',
-            2,
-          ),
-          this.createAction(
-            'Adjust feeder settings to reduce waste',
-            3,
-          ),
-          this.createAction(
-            'Review bird weight and body condition',
-            4,
-          ),
+          this.createAction('Check for feed spillage and wastage', 1),
+          this.createAction('Verify feed formulation', 2),
+          this.createAction('Adjust feeder settings to reduce waste', 3),
+          this.createAction('Review bird weight and body condition', 4),
         ],
       );
     }
@@ -416,41 +351,32 @@ export class RecommendationService {
   // HEALTH
   // ═══════════════════════════════════════════════════════════════════════
 
-  private handleHealthInsight(
-    insight: Insight,
-  ): Recommendation | null {
+  private handleHealthInsight(insight: Insight): Recommendation | null {
+    const reading = readInsight(insight);
+    const actual = fmtPct(reading.observed);
+    const expected = fmtPct(reading.expected);
+
     if (insight.severity === InsightSeverity.HIGH) {
       return this.createRecommendationBase(
         insight,
+        reading,
         RecommendationCategory.HEALTH,
         RecommendationPriority.CRITICAL,
         'Elevated Mortality Detected',
-        `Mortality is ${insight.data.actual}%, exceeding the expected threshold of ${insight.data.expected}%. Immediate investigation is recommended.`,
+        `Mortality is ${actual}, exceeding the expected threshold of ${expected}. Immediate investigation is recommended.`,
         [
           this.createAction(
             'Conduct a thorough health inspection of the flock',
             1,
           ),
-          this.createAction(
-            'Review recent mortality and health records',
-            2,
-          ),
-          this.createAction(
-            'Review vaccination records and schedule',
-            3,
-          ),
-          this.createAction(
-            'Check temperature, ventilation, and humidity',
-            4,
-          ),
+          this.createAction('Review recent mortality and health records', 2),
+          this.createAction('Review vaccination records and schedule', 3),
+          this.createAction('Check temperature, ventilation, and humidity', 4),
           this.createAction(
             'Separate visibly sick birds according to farm veterinary protocols',
             5,
           ),
-          this.createAction(
-            'Contact a veterinarian',
-            6,
-          ),
+          this.createAction('Contact a veterinarian', 6),
         ],
       );
     }
@@ -458,35 +384,44 @@ export class RecommendationService {
     if (insight.severity === InsightSeverity.MEDIUM) {
       return this.createRecommendationBase(
         insight,
+        reading,
         RecommendationCategory.HEALTH,
         RecommendationPriority.MEDIUM,
         'Health Alert: Mortality Rising',
-        `Mortality is ${insight.data.actual}%, above the acceptable range. The flock should be monitored closely.`,
+        `Mortality is ${actual}, above the acceptable range. The flock should be monitored closely.`,
         [
-          this.createAction(
-            'Increase observation frequency',
-            1,
-          ),
-          this.createAction(
-            'Review biosecurity protocols',
-            2,
-          ),
-          this.createAction(
-            'Check birds for signs of illness',
-            3,
-          ),
-          this.createAction(
-            'Review recent mortality records',
-            4,
-          ),
-          this.createAction(
-            'Consider consulting a veterinarian',
-            5,
-          ),
+          this.createAction('Increase observation frequency', 1),
+          this.createAction('Review biosecurity protocols', 2),
+          this.createAction('Check birds for signs of illness', 3),
+          this.createAction('Review recent mortality records', 4),
+          this.createAction('Consider consulting a veterinarian', 5),
         ],
       );
     }
 
     return null;
   }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// MODULE-LEVEL FORMATTERS
+// ═══════════════════════════════════════════════════════════════════════════
+
+function compareValues(
+  actual: number | null,
+  expected: number | null,
+): 'equal' | 'above' | 'below' | 'unknown' {
+  if (actual == null || expected == null) return 'unknown';
+  if (actual === expected) return 'equal';
+  return actual > expected ? 'above' : 'below';
+}
+
+/** '12.3%' or 'an unknown value'. Never 'undefined%'. */
+function fmtPct(v: number | null): string {
+  return v == null ? 'an unknown value' : `${v.toFixed(1)}%`;
+}
+
+/** '12.3g/bird/day' or 'an unknown value'. Never 'undefined'. */
+function fmtNum(v: number | null, unit = ''): string {
+  return v == null ? 'an unknown value' : `${v.toFixed(1)}${unit}`;
 }

@@ -12,7 +12,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Plus } from "lucide-react";
 import { FarmForm } from "./FarmForm";
-import { useCreateFarm } from "../hooks/useFarms";
+import { useCreateFarm } from "../../../../lib/hooks/useFarms";
 import type { FarmFormData } from "../types";
 
 export function CreateFarmDialog() {
@@ -20,7 +20,6 @@ export function CreateFarmDialog() {
   const createFarm = useCreateFarm();
 
   const handleSubmit = async (data: FarmFormData) => {
-    console.log("Creating farm with data:", data); // Debug log
     await createFarm.mutateAsync(data);
     setOpen(false);
   };

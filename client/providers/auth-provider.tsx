@@ -20,21 +20,21 @@ import type { User, RegisterData } from "@/types";
 // Loading Screen
 // ───────────────────────────────────────────────────────────────
 
-function AuthLoadingScreen() {
-  return (
-    <div className="min-h-screen flex items-center justify-center bg-background">
-      <div className="flex flex-col items-center gap-4">
-        <div className="relative">
-          <div className="h-12 w-12 rounded-full border-4 border-primary/20 border-t-primary animate-spin" />
-        </div>
+// function AuthLoadingScreen() {
+//   return (
+//     <div className="min-h-screen flex items-center justify-center bg-background">
+//       <div className="flex flex-col items-center gap-4">
+//         <div className="relative">
+//           <div className="h-12 w-12 rounded-full border-4 border-primary/20 border-t-primary animate-spin" />
+//         </div>
 
-        <p className="text-sm text-muted-foreground animate-pulse">
-          Loading your farm...
-        </p>
-      </div>
-    </div>
-  );
-}
+//         <p className="text-sm text-muted-foreground animate-pulse">
+//           Loading your farm...
+//         </p>
+//       </div>
+//     </div>
+//   );
+// }
 
 // ───────────────────────────────────────────────────────────────
 // Auth Context
@@ -254,9 +254,9 @@ export function AuthProvider({
    *
    * won't render their children until authentication is known.
    */
-  if (isProtected && (isLoading || !isInitialized)) {
-    return <AuthLoadingScreen />;
-  }
+  // if (isProtected && (isLoading || !isInitialized)) {
+  //   return <AuthLoadingScreen />;
+  // }
 
   return (
     <AuthContext.Provider

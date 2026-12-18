@@ -1,22 +1,26 @@
-// sms/sms.module.ts
+
 import { Module } from '@nestjs/common';
-import { HttpModule } from '@nestjs/axios';
-import { SmsService } from './sms.service';
-import { SmsController } from './sms.controller';
-import { AfricasTalkingProvider } from './providers/africas-talking.provider';
+import { ConfigModule } from '@nestjs/config';
+
 import { SMS_PROVIDER } from './sms.constants';
+import { SmsService } from './sms.service';
+import { BeepAfricaProvider } from './providers/beep-africa.provider';
+import { SmsTemplatesService } from './templates/sms-templates.service';
 
 @Module({
-  imports: [HttpModule],
+  imports: [ConfigModule],
   providers: [
     SmsService,
-    AfricasTalkingProvider,
+    SmsTemplatesService,
+    BeepAfricaProvider,
     {
       provide: SMS_PROVIDER,
-      useClass: AfricasTalkingProvider,
+      useExisting: BeepAfricaProvider,
     },
   ],
-  controllers: [SmsController],
-  exports: [SmsService],
+  exports: [
+    SmsService,
+    SmsTemplatesService,
+  ],
 })
 export class SmsModule {}

@@ -1,58 +1,131 @@
 // farm-members/farm-members.service.ts
+
 import {
-  BadRequestException,
   ConflictException,
   ForbiddenException,
+  forwardRef,
+  HttpException,
+  HttpStatus,
+  Inject,
   Injectable,
-  NotFoundException,
   Logger,
+  NotFoundException,
+  Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In, LessThanOrEqual, QueryRunner } from 'typeorm';
-import { randomBytes, createHash } from 'crypto';
-import { parsePhoneNumberFromString } from 'libphonenumber-js';
+import { DataSource, EntityManager, IsNull, Not, Repository } from 'typeorm';
+
+import { FarmMember, FarmMemberRole } from './entities/farm-member.entity';
+import { MemberAuditAction } from './entities/farm-member-event.entity';
+import { CreateFarmMemberDto } from './dtos/create-farm-member.dto';
+import { UpdateFarmMemberDto } from './dtos/update-farm-member.dto';
+import {
+  FarmMemberEvents,
+  FarmMemberAddedPayload,
+  FarmMemberRemovedPayload,
+  FarmMemberRoleChangedPayload,
+} from './events/farm-member.events';
+import { MemberAudit } from './member-audit.service';
+import {
+  assertCanAddRole,
+  assertCanAssignRole,
+  assertCanManageMember,
+  assertCanManageMembers,
+} from './member-policy';
+import {
+  toMemberResponse,
+  type FarmMemberResponse,
+} from './member-response.mapper';
+import { MEMBER_NOTIFIER, type MemberNotifier } from './ports/member-ports';
+import { isUniqueViolation, normalizeMobilePhone } from './phone.util';
+
 import { UsersService } from '../users/users.service';
 import { User } from '../users/entities/user.entity';
-import { FarmsService } from '../farms/farms.service';
-import { FarmMemberRole, FarmMember } from './entities/farm-member.entity';
+import { Farm } from '../farms/entities/farm.entity';
 import {
-  FarmInvitation,
-  FarmInvitationStatus,
-} from './entities/farm-invitation.entity';
+  generateLoginCode,
+  formatLoginCode,
+} from '../auth/utils/login-code.util';
 
-export class AddFarmMemberDto {
-  phoneNumber!: string;
-  role!: FarmMemberRole;
-  assignedHouseIds?: string[];
+/** How long a first-time login code stays valid. */
+export const LOGIN_CODE_TTL_MS = 24 * 60 * 60 * 1000;
+/** Minimum gap between two codes for the same account (stops SMS spam and code churn). */
+export const LOGIN_CODE_COOLDOWN_MS = 60 * 1000;
+
+/**
+ * sms           sent to the member's phone (never shown to the inviter)
+ * sms_failed    code issued but the SMS could not be sent
+ * handover      shown once to the inviter to give in person
+ * not_required  the person already has an account/password
+ * blocked       hand-over refused: the account is also pending on another farm
+ * recently_sent a code was issued less than a minute ago
+ */
+export type CodeDelivery =
+  | 'sms'
+  | 'sms_failed'
+  | 'handover'
+  | 'not_required'
+  | 'blocked'
+  | 'recently_sent';
+
+const DELIVERY_MESSAGES: Record<CodeDelivery, string> = {
+  sms: 'A login code was sent to the member by SMS.',
+  sms_failed:
+    'The member was added, but the SMS could not be sent. Try again in a minute, or use hand-over.',
+  handover:
+    'Give this one-time code to the member in person. It will not be shown again.',
+  not_required:
+    'This person already has an AgroSense account and can sign in as usual.',
+  blocked:
+    'This phone number has a pending invitation from another farm, so a code cannot be handed over. A new code can still be sent by SMS.',
+  recently_sent:
+    'A login code was sent a moment ago. Ask the member to check their SMS, or try again in a minute.',
+};
+
+export interface CreateMemberResult {
+  member: FarmMemberResponse;
+  /** Present ONLY when delivery is 'handover'. */
+  loginCode: { code: string; expiresAt: Date } | null;
+  delivery: CodeDelivery;
+  message: string;
 }
 
-export class UpdateFarmMemberDto {
+export interface RegenerateCodeResult {
+  delivery: CodeDelivery;
+  /** Present ONLY when delivery is 'handover'. */
+  loginCode: { code: string; expiresAt: Date } | null;
+  expiresAt: Date | null;
+  message: string;
+}
+
+export interface MemberListOptions {
   role?: FarmMemberRole;
-  assignedHouseIds?: string[] | null;
-  isActive?: boolean;
+  limit?: number;
+  offset?: number;
 }
 
-export class CreateFarmInvitationDto {
-  phoneNumber!: string;
-  role!: FarmMemberRole;
-  assignedHouseIds?: string[];
-  notes?: string;
+interface IssuedCode {
+  plaintext: string;
+  expiresAt: Date;
 }
 
-export class AcceptFarmInvitationDto {
-  token!: string;
-  phoneNumber!: string;
-  fullName?: string;
-  password?: string;
+interface CreatePlan {
+  memberId: string;
+  userId: string;
+  phone: string;
+  role: FarmMemberRole;
+  reactivated: boolean;
+  delivery: CodeDelivery;
+  code: IssuedCode | null;
 }
 
-export class ResendFarmInvitationDto {
-  message?: string;
-}
-
-export class RevokeFarmInvitationDto {
-  reason?: string;
-}
+const ROLE_RANK: Record<FarmMemberRole, number> = {
+  [FarmMemberRole.OWNER]: 0,
+  [FarmMemberRole.MANAGER]: 1,
+  [FarmMemberRole.WORKER]: 2,
+};
 
 @Injectable()
 export class FarmMembersService {
@@ -61,943 +134,781 @@ export class FarmMembersService {
   constructor(
     @InjectRepository(FarmMember)
     private readonly memberRepo: Repository<FarmMember>,
-    @InjectRepository(FarmInvitation)
-    private readonly invitationRepo: Repository<FarmInvitation>,
-    private readonly farmsService: FarmsService,
+    @Inject(forwardRef(() => UsersService))
     private readonly usersService: UsersService,
+    private readonly dataSource: DataSource,
+    private readonly audit: MemberAudit,
+    private readonly eventEmitter: EventEmitter2,
+    @Optional()
+    @Inject(MEMBER_NOTIFIER)
+    private readonly notifier?: MemberNotifier,
   ) {}
 
+  // ===========================================================================
+  // CREATE MEMBER
+  // ===========================================================================
+
   /**
-   * Add a member to a farm.
-   * Authorization: Controller uses @RequiredRoles(OWNER) guard
+   * Adds or reactivates a membership.
    *
-   * Flow:
-   * 1. Find or create user by phone number
-   * 2. Check for duplicate membership
-   * 3. Validate role-specific requirements
-   * 4. Create farm member record
-   * 5. Send invitation SMS (if new user)
+   * Rules (see member-policy.ts): owners add managers and workers, managers add
+   * workers, nobody adds an owner (ownership is transferred in two steps).
+   *
+   * Login codes: a person who already has a password gets none. Otherwise a
+   * one-time code is SMSed to their phone and never shown to the inviter.
+   * `delivery: 'handover'` shows it once instead, but only for accounts that
+   * exist only on this farm, so one farm can never obtain a working code for an
+   * account another farm invited.
    */
-  async addMember(
+  async createMember(
     farmId: string,
     requestingUserId: string,
-    dto: AddFarmMemberDto,
-  ): Promise<FarmMember> {
-    // Find or create user by phone number
-    let user = await this.usersService.findByPhoneNumber(dto.phoneNumber);
-    let isNewUser = false;
+    dto: CreateFarmMemberDto,
+  ): Promise<CreateMemberResult> {
+    const actor = await this.verifyAccess(requestingUserId, farmId);
+    assertCanAddRole(actor.role, dto.role);
 
-    if (!user) {
-      user = await this.usersService.createFromPhone(dto.phoneNumber);
-      isNewUser = true;
-      this.logger.log(`Created new user account for ${dto.phoneNumber}`);
+    const phone = normalizeMobilePhone(dto.phone);
+    const requested = dto.delivery ?? 'sms';
+    if (requested === 'sms') this.assertSmsAvailable();
+
+    const plan = await this.withUniqueRetry(() =>
+      this.dataSource.transaction((tx) =>
+        this.createInTransaction(tx, farmId, actor, dto, phone, requested),
+      ),
+    );
+
+    // After commit: deliver the code, then publish the event.
+    let delivery = plan.delivery;
+    if (delivery === 'sms' && plan.code) {
+      const sent = await this.sendCodeBySms(phone, plan.code, requestingUserId);
+      if (!sent) delivery = 'sms_failed';
     }
 
-    // Check for duplicate membership
-    const existing = await this.memberRepo.findOne({
-      where: { farmId, userId: user.id },
-    });
+    const payload: FarmMemberAddedPayload = {
+      farmId,
+      memberId: plan.memberId,
+      userId: plan.userId,
+      role: plan.role,
+      addedBy: requestingUserId,
+      reactivated: plan.reactivated,
+    };
+    await this.emitSafely(FarmMemberEvents.ADDED, payload);
+
+    const member = await this.getMember(plan.memberId, farmId);
+    return {
+      member: toMemberResponse(member, {
+        userId: actor.userId,
+        role: actor.role,
+      }),
+      loginCode:
+        delivery === 'handover' && plan.code
+          ? {
+              code: formatLoginCode(plan.code.plaintext),
+              expiresAt: plan.code.expiresAt,
+            }
+          : null,
+      delivery,
+      message: DELIVERY_MESSAGES[delivery],
+    };
+  }
+
+  private async createInTransaction(
+    tx: EntityManager,
+    farmId: string,
+    actor: FarmMember,
+    dto: CreateFarmMemberDto,
+    phone: string,
+    requested: 'sms' | 'handover',
+  ): Promise<CreatePlan> {
+    const repo = tx.getRepository(FarmMember);
+
+    let user = await this.usersService.findByPhoneNumber(phone);
+    if (!user)
+      user = await this.usersService.createFromPhone(
+        phone,
+        dto.name.trim(),
+        tx,
+      );
+
+    const existing = await repo.findOne({ where: { farmId, userId: user.id } });
+    let member: FarmMember;
+    let reactivated = false;
 
     if (existing) {
-      throw new ConflictException(
-        `User ${dto.phoneNumber} is already a member of this farm`,
-      );
-    }
-
-    // Validate role-specific requirements
-    this.validateRoleRequirements(dto.role, dto.assignedHouseIds);
-
-    // Create the farm member record
-    const member = this.memberRepo.create({
-      farmId,
-      userId: user.id,
-      role: dto.role,
-      assignedHouseIds:
-        dto.role === FarmMemberRole.WORKER ? dto.assignedHouseIds : null,
-      joinedAt: new Date(),
-      isActive: true,
-      createdBy: requestingUserId,
-    });
-
-    const savedMember = await this.memberRepo.save(member);
-
-    // TODO: Send SMS invitation for new users
-    if (isNewUser) {
-      await this.sendInvitationSMS(dto.phoneNumber, farmId);
-    }
-
-    this.logger.log(
-      `User ${user.id} added as ${dto.role} to farm ${farmId} by ${requestingUserId}`,
-    );
-
-    return savedMember;
-  }
-  // farm-members/farm-members.service.ts
-
-  /**
-   * Add owner as a farm member (special case - no phone number needed)
-   * Called automatically when a farm is created
-   */
-  // farm-members.service.ts
-async addOwnerAsMember(
-  farmId: string,
-  ownerId: string,
-  queryRunner: QueryRunner,   // ← receive it
-): Promise<FarmMember> {
-  const existing = await queryRunner.manager.findOne(FarmMember, {
-    where: { farmId, userId: ownerId },
-  });
-
-  if (existing) {
-    if (!existing.isActive) {
-      existing.isActive = true;
-      existing.role = FarmMemberRole.OWNER;
-      existing.updatedAt = new Date();
-      return queryRunner.manager.save(existing);
-    }
-    return existing;
-  }
-
-  const member = queryRunner.manager.create(FarmMember, {
-    farmId,
-    userId: ownerId,
-    role: FarmMemberRole.OWNER,
-    assignedHouseIds: null,
-    joinedAt: new Date(),
-    isActive: true,
-    createdBy: ownerId,
-  });
-
-  const savedMember = await queryRunner.manager.save(member);
-  this.logger.log(`Owner ${ownerId} added as member to farm ${farmId}`);
-  return savedMember;
-}
-
-  async createInvitation(
-    farmId: string,
-    inviterId: string,
-    dto: CreateFarmInvitationDto,
-  ): Promise<FarmInvitation> {
-    const targetPhoneNumber = this.normalizePhoneNumber(dto.phoneNumber);
-    const farm = await this.farmsService.findOne(farmId, inviterId);
-    console.log('Farm found for invitation:', farm);
-
-    if (farm.ownerId !== inviterId) {
-      throw new ForbiddenException('Only farm owners may invite members');
-    }
-
-    this.validateRoleRequirements(dto.role, dto.assignedHouseIds);
-
-    const existingPending = await this.invitationRepo.findOne({
-      where: {
-        farmId,
-        targetPhoneNumber,
-        status: FarmInvitationStatus.PENDING,
-      },
-    });
-
-    if (existingPending) {
-      throw new ConflictException(
-        `An invitation is already pending for ${targetPhoneNumber}`,
-      );
-    }
-
-    const targetUser =
-      await this.usersService.findByPhoneNumber(targetPhoneNumber);
-
-    if (targetUser) {
-      const existingMember = await this.memberRepo.findOne({
-        where: { farmId, userId: targetUser.id, isActive: true },
-      });
-
-      if (existingMember) {
+      if (existing.removedAt === null) {
         throw new ConflictException(
-          `User ${targetPhoneNumber} is already an active member of this farm`,
+          'This person is already a member of this farm.',
         );
       }
-    }
-
-    const token = this.generateInvitationToken();
-    const tokenHash = this.hashToken(token);
-    const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000);
-
-    const invitation = this.invitationRepo.create({
-      farmId,
-      invitedById: inviterId,
-      targetPhoneNumber,
-      targetUserId: targetUser?.id ?? null,
-      role: dto.role,
-      assignedHouseIds:
-        dto.role === FarmMemberRole.WORKER ? dto.assignedHouseIds : null,
-      status: FarmInvitationStatus.PENDING,
-      tokenHash,
-      expiresAt,
-      sentAt: null,
-      acceptedAt: null,
-      revokedAt: null,
-      notes: dto.notes ?? null,
-      resendCount: 0,
-      failedAcceptanceAttempts: 0,
-    });
-
-    const savedInvitation = await this.invitationRepo.save(invitation);
-
-    await this.sendInvitationSMS(targetPhoneNumber, farmId, token);
-    savedInvitation.sentAt = new Date();
-    await this.invitationRepo.save(savedInvitation);
-
-    this.logger.log(
-      `Invitation ${savedInvitation.id} created for ${targetPhoneNumber} on farm ${farmId} by ${inviterId}`,
-    );
-
-    return savedInvitation;
-  }
-
-  async getInvitations(
-    farmId: string,
-    requestingUserId: string,
-  ): Promise<FarmInvitation[]> {
-    const farm = await this.farmsService.findOne(farmId, requestingUserId);
-    if (farm.ownerId !== requestingUserId) {
-      throw new ForbiddenException('Only farm owners may view invitations');
-    }
-
-    return this.invitationRepo.find({
-      where: { farmId },
-      order: { createdAt: 'DESC' },
-    });
-  }
-
-  async getInvitation(
-    farmId: string,
-    invitationId: string,
-    requestingUserId: string,
-  ): Promise<FarmInvitation> {
-    const invitation = await this.invitationRepo.findOne({
-      where: { id: invitationId, farmId },
-    });
-
-    if (!invitation) {
-      throw new NotFoundException('Invitation not found');
-    }
-
-    const farm = await this.farmsService.findOne(farmId, requestingUserId);
-    if (farm.ownerId !== requestingUserId) {
-      throw new ForbiddenException('Only farm owners may view invitations');
-    }
-
-    return invitation;
-  }
-
-  async acceptInvitation(
-    token: string,
-    phoneNumber: string,
-    dto: AcceptFarmInvitationDto,
-    currentUserId?: string,
-  ): Promise<FarmMember> {
-    const targetPhoneNumber = this.normalizePhoneNumber(phoneNumber);
-    const tokenHash = this.hashToken(token);
-
-    const invitation = await this.invitationRepo.findOne({
-      where: {
-        targetPhoneNumber,
-        status: FarmInvitationStatus.PENDING,
-        tokenHash,
-      },
-    });
-
-    if (!invitation) {
-      throw new NotFoundException('Invitation not found or invalid');
-    }
-
-    if (invitation.expiresAt.getTime() <= Date.now()) {
-      invitation.status = FarmInvitationStatus.EXPIRED;
-      await this.invitationRepo.save(invitation);
-      throw new BadRequestException('Invitation has expired');
-    }
-
-    let user: User;
-    if (invitation.targetUserId) {
-      if (currentUserId && currentUserId !== invitation.targetUserId) {
-        throw new ForbiddenException(
-          'Authenticated user does not match invited account',
-        );
-      }
-      user = await this.usersService.getById(invitation.targetUserId);
-    } else if (currentUserId) {
-      user = await this.usersService.getById(currentUserId);
-      if (user.phoneNumber !== targetPhoneNumber) {
-        throw new ForbiddenException(
-          'Authenticated user phone does not match invitation phone',
-        );
-      }
+      existing.removedAt = null;
+      existing.removedBy = null;
+      existing.role = dto.role;
+      existing.notes = dto.notes ?? existing.notes;
+      existing.joinedAt = new Date();
+      existing.updatedBy = actor.userId;
+      member = await repo.save(existing);
+      reactivated = true;
     } else {
-      user = await this.usersService.createFromPhone(
-        targetPhoneNumber,
-        dto.fullName,
+      member = await repo.save(
+        repo.create({
+          farmId,
+          userId: user.id,
+          role: dto.role,
+          removedAt: null,
+          joinedAt: new Date(),
+          createdBy: actor.userId,
+          updatedBy: actor.userId,
+          notes: dto.notes ?? null,
+        }),
       );
     }
 
-    const existingMembership = await this.memberRepo.findOne({
-      where: { farmId: invitation.farmId, userId: user.id, isActive: true },
-    });
-
-    if (existingMembership) {
-      throw new ConflictException('User already belongs to this farm');
-    }
-
-    const member = this.memberRepo.create({
-      farmId: invitation.farmId,
-      userId: user.id,
-      role: invitation.role,
-      assignedHouseIds: invitation.assignedHouseIds,
-      joinedAt: new Date(),
-      isActive: true,
-      createdBy: invitation.invitedById,
-    });
-
-    const savedMember = await this.memberRepo.save(member);
-
-    invitation.status = FarmInvitationStatus.ACCEPTED;
-    invitation.acceptedAt = new Date();
-    await this.invitationRepo.save(invitation);
-
-    if (!user.isPhoneVerified) {
-      await this.usersService.markPhoneVerified(user.id);
-    }
-
-    this.logger.log(
-      `Invitation ${invitation.id} accepted by ${user.id}; membership created ${savedMember.id}`,
-    );
-
-    return savedMember;
-  }
-
-  async resendInvitation(
-    farmId: string,
-    invitationId: string,
-    requesterId: string,
-    dto: ResendFarmInvitationDto,
-  ): Promise<FarmInvitation> {
-    const invitation = await this.invitationRepo.findOne({
-      where: { id: invitationId, farmId },
-    });
-
-    if (!invitation) {
-      throw new NotFoundException('Invitation not found');
-    }
-
-    if (invitation.status !== FarmInvitationStatus.PENDING) {
-      throw new BadRequestException('Only pending invitations can be resent');
-    }
-
-    const farm = await this.farmsService.findOne(farmId, requesterId);
-    if (farm.ownerId !== requesterId) {
-      throw new ForbiddenException(
-        'Only the farm owner may resend invitations',
-      );
-    }
-
-    if (invitation.expiresAt.getTime() <= Date.now()) {
-      invitation.status = FarmInvitationStatus.EXPIRED;
-      await this.invitationRepo.save(invitation);
-      throw new BadRequestException('Invitation has expired');
-    }
-
-    if (invitation.resendCount >= 3) {
-      throw new BadRequestException('Invitation resend limit exceeded');
-    }
-
-    const token = this.generateInvitationToken();
-    invitation.tokenHash = this.hashToken(token);
-    invitation.resendCount += 1;
-    invitation.sentAt = new Date();
-    await this.invitationRepo.save(invitation);
-
-    await this.sendInvitationSMS(
-      invitation.targetPhoneNumber,
+    await this.audit.record(tx, {
       farmId,
-      token,
-      dto.message,
-      true,
-    );
-
-    this.logger.log(`Invitation ${invitation.id} resent by ${requesterId}`);
-
-    return invitation;
-  }
-
-  async revokeInvitation(
-    farmId: string,
-    invitationId: string,
-    requesterId: string,
-    dto: RevokeFarmInvitationDto,
-  ): Promise<FarmInvitation> {
-    const invitation = await this.invitationRepo.findOne({
-      where: { id: invitationId, farmId },
+      actorUserId: actor.userId,
+      targetUserId: user.id,
+      memberId: member.id,
+      action: reactivated
+        ? MemberAuditAction.MEMBER_REACTIVATED
+        : MemberAuditAction.MEMBER_ADDED,
+      after: { role: member.role },
     });
 
-    if (!invitation) {
-      throw new NotFoundException('Invitation not found');
-    }
-
-    if (invitation.status !== FarmInvitationStatus.PENDING) {
-      throw new BadRequestException('Only pending invitations can be revoked');
-    }
-
-    const farm = await this.farmsService.findOne(farmId, requesterId);
-    if (farm.ownerId !== requesterId) {
-      throw new ForbiddenException(
-        'Only the farm owner may revoke invitations',
-      );
-    }
-
-    invitation.status = FarmInvitationStatus.REVOKED;
-    invitation.revokedAt = new Date();
-    invitation.notes = dto.reason ?? invitation.notes;
-
-    const saved = await this.invitationRepo.save(invitation);
-    this.logger.log(`Invitation ${invitation.id} revoked by ${requesterId}`);
-    return saved;
-  }
-
-  async expireInvitations(): Promise<void> {
-    const now = new Date();
-    const expired = await this.invitationRepo.find({
-      where: {
-        status: FarmInvitationStatus.PENDING,
-        expiresAt: LessThanOrEqual(now),
-      },
-    });
-
-    for (const invitation of expired) {
-      invitation.status = FarmInvitationStatus.EXPIRED;
-      await this.invitationRepo.save(invitation);
-      this.logger.log(`Invitation ${invitation.id} expired`);
-    }
-  }
-
-  private normalizePhoneNumber(phoneNumber: string): string {
-    const parsed = parsePhoneNumberFromString(phoneNumber);
-    if (!parsed || !parsed.isValid()) {
-      throw new BadRequestException('Invalid phone number');
-    }
-
-    return parsed.number;
-  }
-
-  private generateInvitationToken(): string {
-    return randomBytes(32).toString('hex');
-  }
-
-  private hashToken(token: string): string {
-    return createHash('sha256').update(token).digest('hex');
-  }
-
-  private async sendInvitationSMS(
-    phoneNumber: string,
-    farmId: string,
-    token?: string,
-    message?: string,
-    isResend = false,
-  ): Promise<void> {
-    const inviteMessage =
-      message ||
-      `You have been invited to join a farm on Agrosense.${token ? ` Use this code to accept: ${token}` : ''}`;
-
-    this.logger.log(
-      `${isResend ? 'Resend' : 'Send'} SMS to ${phoneNumber}: ${inviteMessage}`,
+    const { delivery, code } = await this.planLoginCode(
+      tx,
+      user,
+      farmId,
+      actor.userId,
+      requested,
     );
-    // TODO: replace with real SMS provider integration.
+    return {
+      memberId: member.id,
+      userId: user.id,
+      phone,
+      role: member.role,
+      reactivated,
+      delivery,
+      code,
+    };
   }
 
   /**
-   * Get all active members of a farm.
-   * Authorization: Controller uses @RequiredRoles(OWNER) guard
+   * Decides whether a login code is issued, and issues it. Runs inside the
+   * caller's transaction so the code and its audit record commit together.
    */
+  private async planLoginCode(
+    tx: EntityManager,
+    user: User,
+    farmId: string,
+    actorUserId: string,
+    requested: 'sms' | 'handover',
+  ): Promise<{ delivery: CodeDelivery; code: IssuedCode | null }> {
+    if (user.password) return { delivery: 'not_required', code: null };
+    if (this.inCooldown(user)) return { delivery: 'recently_sent', code: null };
+    if (
+      requested === 'handover' &&
+      (await this.hasOtherActiveMemberships(tx, user.id, farmId))
+    ) {
+      return { delivery: 'blocked', code: null };
+    }
+
+    const { plaintext, hash } = generateLoginCode();
+    const expiresAt = new Date(Date.now() + LOGIN_CODE_TTL_MS);
+    await this.usersService.setLoginCode(user.id, hash, expiresAt, tx);
+    await this.audit.record(tx, {
+      farmId,
+      actorUserId,
+      targetUserId: user.id,
+      action: MemberAuditAction.LOGIN_CODE_ISSUED,
+      after: { delivery: requested },
+    });
+    return { delivery: requested, code: { plaintext, expiresAt } };
+  }
+
+  // ===========================================================================
+  // LOGIN CODE
+  // ===========================================================================
+
+  /** Issues a fresh code for a member who has not set a password yet. */
+  async regenerateLoginCode(
+    farmId: string,
+    memberId: string,
+    requestingUserId: string,
+    delivery: 'sms' | 'handover' = 'sms',
+  ): Promise<RegenerateCodeResult> {
+    const actor = await this.verifyAccess(requestingUserId, farmId);
+    assertCanManageMembers(actor.role);
+
+    const member = await this.getMember(memberId, farmId);
+    assertCanManageMember(actor, member);
+
+    if (member.user.password) {
+      throw new ConflictException(
+        'This member already has a password. Login codes are for first-time sign-in.',
+      );
+    }
+    if (delivery === 'sms') this.assertSmsAvailable();
+    if (this.inCooldown(member.user)) {
+      throw new HttpException(
+        'A login code was just issued. Please wait a minute before requesting another.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const code = await this.dataSource.transaction(async (tx) => {
+      if (
+        delivery === 'handover' &&
+        (await this.hasOtherActiveMemberships(tx, member.userId, farmId))
+      ) {
+        throw new ForbiddenException(
+          'This account also has a pending invitation on another farm, so a code cannot be handed over. Send it by SMS instead.',
+        );
+      }
+      const { plaintext, hash } = generateLoginCode();
+      const expiresAt = new Date(Date.now() + LOGIN_CODE_TTL_MS);
+      await this.usersService.setLoginCode(member.userId, hash, expiresAt, tx);
+      await this.audit.record(tx, {
+        farmId,
+        actorUserId: actor.userId,
+        targetUserId: member.userId,
+        memberId: member.id,
+        action: MemberAuditAction.LOGIN_CODE_ISSUED,
+        after: { delivery, regenerated: true },
+      });
+      return { plaintext, expiresAt };
+    });
+
+    if (delivery === 'sms') {
+      const phone = member.user.phoneNumber;
+      if (!phone) {
+        return {
+          delivery: 'handover',
+          loginCode: {
+            code: formatLoginCode(code.plaintext),
+            expiresAt: code.expiresAt,
+          },
+          expiresAt: code.expiresAt,
+          message: DELIVERY_MESSAGES.handover,
+        };
+      }
+      const sent = await this.sendCodeBySms(phone, code, requestingUserId);
+      const result: CodeDelivery = sent ? 'sms' : 'sms_failed';
+      return {
+        delivery: result,
+        loginCode: null,
+        expiresAt: code.expiresAt,
+        message: DELIVERY_MESSAGES[result],
+      };
+    }
+    return {
+      delivery: 'handover',
+      loginCode: {
+        code: formatLoginCode(code.plaintext),
+        expiresAt: code.expiresAt,
+      },
+      expiresAt: code.expiresAt,
+      message: DELIVERY_MESSAGES.handover,
+    };
+  }
+
+  // ===========================================================================
+  // READ
+  // ===========================================================================
+
+  /** Compatible with the old API: every active member, owners first. */
   async getMembers(
     farmId: string,
     requestingUserId: string,
-  ): Promise<FarmMember[]> {
-    this.logger.debug(
-      `Owner ${requestingUserId} viewed members of farm ${farmId}`,
-    );
-
-    return this.memberRepo.find({
-      where: { farmId, isActive: true },
-      relations: ['user'],
-      order: { joinedAt: 'DESC' },
-    });
+  ): Promise<FarmMemberResponse[]> {
+    return (await this.listMembers(farmId, requestingUserId)).items;
   }
-
-  /**
-   * Get a specific member by ID.
-   * Authorization: Owner OR the member themselves can view
-   */
-  async getMember(
-    memberId: string,
-    requestingUserId: string,
-  ): Promise<FarmMember> {
-    const member = await this.memberRepo.findOne({
-      where: { id: memberId },
-      relations: ['user', 'farm'],
-    });
-
-    if (!member) {
-      throw new NotFoundException('Member not found');
-    }
-
-    // Check permission: owner of the farm OR the member themselves
-    const isOwner = member.farm.ownerId === requestingUserId;
-    const isSelf = member.userId === requestingUserId;
-
-    if (!isOwner && !isSelf) {
-      throw new ForbiddenException(
-        'You do not have permission to view this member',
-      );
-    }
-
-    return member;
-  }
-
-  /**
-   * Update a member's role or permissions.
-   * Authorization: Controller uses @RequiredRoles(OWNER) guard
-   */
-  async updateMember(
-    memberId: string,
-    requestingUserId: string,
-    dto: UpdateFarmMemberDto,
-  ): Promise<FarmMember> {
-    const member = await this.memberRepo.findOne({
-      where: { id: memberId },
-      relations: ['farm'],
-    });
-
-    if (!member) {
-      throw new NotFoundException('Member not found');
-    }
-
-    // Prevent removing yourself as owner
-    if (
-      member.userId === requestingUserId &&
-      dto.role &&
-      dto.role !== FarmMemberRole.OWNER
-    ) {
-      throw new BadRequestException('Cannot remove yourself as farm owner');
-    }
-
-    // Validate role-specific requirements for the new role
-    const newRole = dto.role || member.role;
-    const newHouseIds =
-      dto.assignedHouseIds !== undefined
-        ? dto.assignedHouseIds
-        : member.assignedHouseIds;
-    this.validateRoleRequirements(newRole, newHouseIds || undefined);
-
-    // Managers cannot have assigned houses
-    if (newRole === FarmMemberRole.MANAGER) {
-      dto.assignedHouseIds = null;
-    }
-
-    // Apply updates
-    Object.assign(member, {
-      ...dto,
-      updatedBy: requestingUserId,
-      updatedAt: new Date(),
-    });
-
-    const savedMember = await this.memberRepo.save(member);
-
-    this.logger.log(`Member ${memberId} updated by ${requestingUserId}`);
-
-    return savedMember;
-  }
-
-  /**
-   * Remove a member from a farm (soft delete).
-   * Authorization: Controller uses @RequiredRoles(OWNER) guard
-   */
-  async removeMember(
-    memberId: string,
-    requestingUserId: string,
-  ): Promise<void> {
-    const member = await this.memberRepo.findOne({
-      where: { id: memberId },
-      relations: ['farm'],
-    });
-
-    if (!member) {
-      throw new NotFoundException('Member not found');
-    }
-
-    // Prevent removing yourself
-    if (member.userId === requestingUserId) {
-      throw new BadRequestException('Cannot remove yourself from the farm');
-    }
-
-    member.isActive = false;
-    member.updatedBy = requestingUserId;
-    member.updatedAt = new Date();
-    member.removedAt = new Date();
-
-    await this.memberRepo.save(member);
-
-    this.logger.log(
-      `Member ${memberId} removed from farm by ${requestingUserId}`,
-    );
-  }
-
-  /**
-   * Verify access for a user to a specific farm.
-   * Used by FarmAccessGuard and FarmRoleGuard.
-   * Returns the member record if authorized, throws ForbiddenException otherwise.
-   */
-  async verifyAccess(
-    userId: string,
+  async findActiveMembersForNotification(
     farmId: string,
-    requiredRole?: FarmMemberRole | FarmMemberRole[],
-  ): Promise<FarmMember> {
-    const member = await this.memberRepo.findOne({
-      where: { userId, farmId, isActive: true },
-      relations: ['farm'],
-    });
-
-    if (!member) {
-      this.logger.warn(
-        `Access denied: User ${userId} not a member of farm ${farmId}`,
-      );
-      throw new ForbiddenException(`Access denied to farm ${farmId}`);
-    }
-
-    // Farm owner can do ANYTHING (overrides any role checks)
-    if (member.farm.ownerId === userId) {
-      return member;
-    }
-
-    // Check required role if specified
-    if (requiredRole) {
-      const allowedRoles = Array.isArray(requiredRole)
-        ? requiredRole
-        : [requiredRole];
-      if (!allowedRoles.includes(member.role)) {
-        throw new ForbiddenException(
-          `This action requires ${allowedRoles.join(' or ')} role. Your role: ${member.role}`,
-        );
-      }
-    }
-
-    return member;
-  }
-
-  /**
-   * Get all farms a user belongs to (active memberships only).
-   */
-  async getUserFarms(userId: string): Promise<(FarmMember & { farm: any })[]> {
+  ): Promise<FarmMember[]> {
     return this.memberRepo.find({
-      where: { userId, isActive: true },
-      relations: ['farm'],
-      order: { joinedAt: 'DESC' },
+      where: {
+        farmId,
+        removedAt: IsNull(),
+      },
+      relations: ['user'],
     });
   }
 
-  /**
-   * Get farms where user is a manager or owner.
-   * Used for manager dashboard and reporting access.
-   */
-  async getUserManagerFarms(userId: string): Promise<any[]> {
+  /** Active members, owners first then by name, with optional role filter and paging. */
+  async listMembers(
+    farmId: string,
+    requestingUserId: string,
+    opts: MemberListOptions = {},
+  ): Promise<{ items: FarmMemberResponse[]; total: number }> {
+    const viewer = await this.verifyAccess(requestingUserId, farmId);
+
     const members = await this.memberRepo.find({
       where: {
-        userId,
-        isActive: true,
-        role: FarmMemberRole.MANAGER,
+        farmId,
+        removedAt: IsNull(),
+        ...(opts.role ? { role: opts.role } : {}),
       },
-      relations: ['farm'],
-    });
-
-    // Also add farms where user is owner
-    const ownedFarms = await this.farmsService.findAllByOwner(userId);
-
-    // Combine and deduplicate by farm ID
-    const farmMap = new Map();
-
-    members.forEach((member) => {
-      farmMap.set(member.farm.id, member.farm);
-    });
-
-    ownedFarms.forEach((farm) => {
-      farmMap.set(farm.id, farm);
-    });
-
-    return Array.from(farmMap.values());
-  }
-
-  /**
-   * Get all accessible farms for a user (owner, manager, or worker).
-   * Returns farms with role information attached for dashboard context.
-   *
-   * This is the primary method for retrieving the current user's farm access,
-   * centralizing membership-based farm access logic.
-   *
-   * Flow: authenticated user → active memberships → associated farms → role/context
-   *
-   * @param userId - The authenticated user's ID
-   * @returns Array of farms with role information, ordered by join date (newest first)
-   */
-  async findAccessibleFarms(userId: string): Promise<any[]> {
-    const memberships = await this.memberRepo.find({
-      where: { userId, isActive: true },
-      relations: ['farm'],
-      order: { joinedAt: 'DESC' },
-    });
-  
-    return memberships
-  }
-
-  /**
-   * Check if a user has a specific role at a farm (without throwing).
-   * Returns boolean - useful for conditional logic.
-   */
-  async hasRole(
-    userId: string,
-    farmId: string,
-    role: FarmMemberRole | FarmMemberRole[],
-  ): Promise<boolean> {
-    try {
-      await this.verifyAccess(userId, farmId, role);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Get member by user ID and farm ID (if exists).
-   * Returns null if not found (no exception).
-   */
-  async findMember(userId: string, farmId: string): Promise<FarmMember | null> {
-    return this.memberRepo.findOne({
-      where: { userId, farmId, isActive: true },
-      relations: ['user', 'farm'],
-    });
-  }
-
-  /**
-   * Get all workers assigned to a specific house.
-   * Used for worker assignment validation.
-   */
-  async getWorkersByHouse(
-    farmId: string,
-    houseId: string,
-  ): Promise<FarmMember[]> {
-    const members = await this.memberRepo.find({
-      where: { farmId, role: FarmMemberRole.WORKER, isActive: true },
       relations: ['user'],
     });
-
-    return members.filter((member) =>
-      member.assignedHouseIds?.includes(houseId),
+    members.sort(
+      (a, b) =>
+        ROLE_RANK[a.role] - ROLE_RANK[b.role] ||
+        (a.user.fullName ?? '').localeCompare(b.user.fullName ?? ''),
     );
+
+    const offset = Math.max(0, opts.offset ?? 0);
+    const limit = Math.min(Math.max(opts.limit ?? 1000, 1), 1000);
+    const page = members.slice(offset, offset + limit);
+    return {
+      items: page.map((m) =>
+        toMemberResponse(m, { userId: viewer.userId, role: viewer.role }),
+      ),
+      total: members.length,
+    };
   }
 
-  /**
-   * Get workers assigned to multiple houses (bulk query).
-   */
-  async getWorkersByHouses(
+  async getMemberSummary(
     farmId: string,
-    houseIds: string[],
-  ): Promise<Map<string, FarmMember[]>> {
+    requestingUserId: string,
+  ): Promise<{ total: number; byRole: Record<FarmMemberRole, number> }> {
+    const actor = await this.verifyAccess(requestingUserId, farmId);
+    assertCanManageMembers(actor.role);
+
     const members = await this.memberRepo.find({
-      where: { farmId, role: FarmMemberRole.WORKER, isActive: true },
-      relations: ['user'],
+      where: { farmId, removedAt: IsNull() },
+      select: ['role'],
     });
-
-    const result = new Map<string, FarmMember[]>();
-
-    houseIds.forEach((houseId) => {
-      result.set(
-        houseId,
-        members.filter((member) => member.assignedHouseIds?.includes(houseId)),
-      );
-    });
-
-    return result;
-  }
-
-  /**
-   * Get a summary of farm members by role.
-   * Useful for dashboard stats.
-   */
-  async getMemberSummary(farmId: string): Promise<{
-    total: number;
-    byRole: Record<FarmMemberRole, number>;
-    recentlyJoined: FarmMember[];
-  }> {
-    const members = await this.memberRepo.find({
-      where: { farmId, isActive: true },
-      relations: ['user'],
-    });
-
     const byRole: Record<FarmMemberRole, number> = {
       [FarmMemberRole.OWNER]: 0,
       [FarmMemberRole.MANAGER]: 0,
       [FarmMemberRole.WORKER]: 0,
     };
+    for (const member of members) byRole[member.role]++;
+    return { total: members.length, byRole };
+  }
 
-    members.forEach((member) => {
-      byRole[member.role]++;
+  /** Returns ACTIVE membership only. Removed members are not returned by normal operations. */
+  async getMember(memberId: string, farmId: string): Promise<FarmMember> {
+    const member = await this.memberRepo.findOne({
+      where: { id: memberId, farmId, removedAt: IsNull() },
+      relations: ['user'],
+    });
+    if (!member) throw new NotFoundException('Active farm member not found');
+    return member;
+  }
+
+  /** One member as the requesting user is allowed to see them (workers get masked phone numbers). */
+  async getMemberView(
+    farmId: string,
+    memberId: string,
+    requestingUserId: string,
+  ): Promise<FarmMemberResponse> {
+    const viewer = await this.verifyAccess(requestingUserId, farmId);
+    const member = await this.getMember(memberId, farmId);
+    return toMemberResponse(member, {
+      userId: viewer.userId,
+      role: viewer.role,
+    });
+  }
+
+  /** Membership history for the farm (owner-only at the controller). */
+  async getAudit(
+    farmId: string,
+    requestingUserId: string,
+    q: { limit: number; offset: number; targetUserId?: string },
+  ) {
+    await this.verifyAccess(requestingUserId, farmId, FarmMemberRole.OWNER);
+    return this.audit.list(farmId, q);
+  }
+
+  // ===========================================================================
+  // UPDATE / REMOVE
+  // ===========================================================================
+
+  async updateMember(
+    farmId: string,
+    memberId: string,
+    requestingUserId: string,
+    dto: UpdateFarmMemberDto,
+  ): Promise<FarmMemberResponse> {
+    const actor = await this.verifyAccess(requestingUserId, farmId);
+    assertCanManageMembers(actor.role);
+
+    const change = await this.dataSource.transaction(async (tx) => {
+      const member = await this.lockActiveMember(tx, memberId, farmId);
+      assertCanManageMember(actor, member);
+
+      const fromRole = member.role;
+      let roleChanged = false;
+
+      if (dto.role !== undefined && dto.role !== member.role) {
+        assertCanAssignRole(actor, member, dto.role);
+        member.role = dto.role;
+        roleChanged = true;
+      }
+      const notesChanged =
+        dto.notes !== undefined && dto.notes !== member.notes;
+      if (notesChanged) member.notes = dto.notes as string;
+
+      if (roleChanged || notesChanged) {
+        member.updatedBy = actor.userId;
+        await tx.save(member);
+      }
+      if (roleChanged) {
+        await this.audit.record(tx, {
+          farmId,
+          actorUserId: actor.userId,
+          targetUserId: member.userId,
+          memberId: member.id,
+          action: MemberAuditAction.ROLE_CHANGED,
+          before: { role: fromRole },
+          after: { role: member.role },
+        });
+      }
+      if (notesChanged) {
+        await this.audit.record(tx, {
+          farmId,
+          actorUserId: actor.userId,
+          targetUserId: member.userId,
+          memberId: member.id,
+          action: MemberAuditAction.NOTES_CHANGED,
+        });
+      }
+      return roleChanged
+        ? { userId: member.userId, from: fromRole, to: member.role }
+        : null;
     });
 
-    // Get 5 most recent members
-    const recentlyJoined = [...members]
-      .sort(
-        (a, b) => (b.joinedAt?.getTime() ?? 0) - (a.joinedAt?.getTime() ?? 0),
-      )
-      .slice(0, 5);
+    if (change) {
+      const payload: FarmMemberRoleChangedPayload = {
+        farmId,
+        memberId,
+        userId: change.userId,
+        from: change.from,
+        to: change.to,
+        changedBy: actor.userId,
+      };
+      await this.emitSafely(FarmMemberEvents.ROLE_CHANGED, payload);
+    }
+    return this.getMemberView(farmId, memberId, requestingUserId);
+  }
 
-    return {
-      total: members.length,
-      byRole,
-      recentlyJoined,
+  /** Soft-removes a member. Owners cannot be removed (transfer ownership first); nobody removes themselves here. */
+  async removeMember(
+    farmId: string,
+    memberId: string,
+    requestingUserId: string,
+    reason?: string,
+  ): Promise<void> {
+    const actor = await this.verifyAccess(requestingUserId, farmId);
+    assertCanManageMembers(actor.role);
+
+    const removed = await this.dataSource.transaction(async (tx) => {
+      const member = await this.lockActiveMember(tx, memberId, farmId);
+      if (member.userId === requestingUserId) {
+        throw new ForbiddenException(
+          'You cannot remove yourself from the farm.',
+        );
+      }
+      assertCanManageMember(actor, member);
+
+      member.removedAt = new Date();
+      member.removedBy = actor.userId;
+      member.updatedBy = actor.userId;
+      await tx.save(member);
+      await this.audit.record(tx, {
+        farmId,
+        actorUserId: actor.userId,
+        targetUserId: member.userId,
+        memberId: member.id,
+        action: MemberAuditAction.MEMBER_REMOVED,
+        before: { role: member.role },
+        reason: reason ?? null,
+      });
+      return member;
+    });
+
+    const payload: FarmMemberRemovedPayload = {
+      farmId,
+      memberId,
+      userId: removed.userId,
+      role: removed.role,
+      removedBy: actor.userId,
+      reason: reason ?? null,
     };
+    await this.emitSafely(FarmMemberEvents.REMOVED, payload);
+  }
+
+  // ===========================================================================
+  // FARM CREATION HOOK
+  // ===========================================================================
+
+  /**
+   * Called from FarmsService.create() inside the farm-creation transaction.
+   * The database guarantees there is never more than one active owner.
+   */
+  async addOwnerAsMember(
+    farmId: string,
+    ownerId: string,
+    manager: EntityManager,
+  ): Promise<FarmMember> {
+    const repo = manager.getRepository(FarmMember);
+    const existing = await repo.findOne({ where: { farmId, userId: ownerId } });
+
+    if (existing) {
+      if (
+        existing.removedAt !== null ||
+        existing.role !== FarmMemberRole.OWNER
+      ) {
+        existing.removedAt = null;
+        existing.removedBy = null;
+        existing.role = FarmMemberRole.OWNER;
+        existing.updatedBy = ownerId;
+        const saved = await repo.save(existing);
+        await this.audit.record(manager, {
+          farmId,
+          actorUserId: ownerId,
+          targetUserId: ownerId,
+          memberId: saved.id,
+          action: MemberAuditAction.MEMBER_REACTIVATED,
+          after: { role: FarmMemberRole.OWNER },
+        });
+        return saved;
+      }
+      return existing; // already correctly associated
+    }
+
+    const member = await repo.save(
+      repo.create({
+        farmId,
+        userId: ownerId,
+        role: FarmMemberRole.OWNER,
+        removedAt: null,
+        joinedAt: new Date(),
+        createdBy: ownerId,
+        updatedBy: ownerId,
+      }),
+    );
+    await this.audit.record(manager, {
+      farmId,
+      actorUserId: ownerId,
+      targetUserId: ownerId,
+      memberId: member.id,
+      action: MemberAuditAction.MEMBER_ADDED,
+      after: { role: FarmMemberRole.OWNER },
+    });
+    return member;
   }
 
   /**
-   * Transfer farm ownership to another user.
-   * Special operation: Changes the farm owner and updates member roles.
+   * Call before deleting a user account: the farm_members foreign key cascades,
+   * so deleting an owner would otherwise leave their farms with no owner.
    */
-  async transferOwnership(
-    farmId: string,
-    currentOwnerId: string,
-    newOwnerPhoneNumber: string,
-  ): Promise<{ farm: any; newOwner: FarmMember; oldOwner: FarmMember }> {
-    // Verify current owner is requesting
-    const farm = await this.farmsService.findOne(farmId, currentOwnerId);
-    if (farm.ownerId !== currentOwnerId) {
-      throw new ForbiddenException(
-        'Only the current farm owner can transfer ownership',
+  async assertUserHasNoOwnedFarms(userId: string): Promise<void> {
+    const owned = await this.memberRepo.count({
+      where: { userId, role: FarmMemberRole.OWNER, removedAt: IsNull() },
+    });
+    if (owned > 0) {
+      throw new ConflictException(
+        'This user still owns one or more farms. Transfer ownership before deleting the account.',
       );
     }
-
-    // Find or create the new owner
-    let newOwnerUser =
-      await this.usersService.findByPhoneNumber(newOwnerPhoneNumber);
-    let isNewUser = false;
-
-    if (!newOwnerUser) {
-      newOwnerUser =
-        await this.usersService.createFromPhone(newOwnerPhoneNumber);
-      isNewUser = true;
-    }
-
-    // Find or create the new owner's membership
-    let newOwnerMember = await this.memberRepo.findOne({
-      where: { farmId, userId: newOwnerUser.id },
-    });
-
-    if (!newOwnerMember) {
-      newOwnerMember = this.memberRepo.create({
-        farmId,
-        userId: newOwnerUser.id,
-        role: FarmMemberRole.OWNER,
-        joinedAt: new Date(),
-        isActive: true,
-        createdBy: currentOwnerId,
-      });
-    } else {
-      newOwnerMember.role = FarmMemberRole.OWNER;
-      newOwnerMember.updatedBy = currentOwnerId;
-      newOwnerMember.updatedAt = new Date();
-    }
-
-    // Update current owner to manager
-    const currentOwnerMember = await this.memberRepo.findOne({
-      where: { farmId, userId: currentOwnerId },
-    });
-
-    if (currentOwnerMember) {
-      currentOwnerMember.role = FarmMemberRole.MANAGER;
-      currentOwnerMember.updatedBy = currentOwnerId;
-      currentOwnerMember.updatedAt = new Date();
-      await this.memberRepo.save(currentOwnerMember);
-    }
-
-    // Update farm owner
-    const updatedFarm = await this.farmsService.transferOwnership(
-      farmId,
-      currentOwnerId,
-      newOwnerUser.id,
-    );
-
-    // Save new owner member
-    const savedNewOwner = await this.memberRepo.save(newOwnerMember);
-
-    this.logger.log(
-      `Farm ${farmId} ownership transferred from ${currentOwnerId} to ${newOwnerUser.id}`,
-    );
-
-    // TODO: Send notification SMS to new owner
-    if (isNewUser) {
-      await this.sendInvitationSMS(newOwnerPhoneNumber, farmId);
-    }
-
-    return {
-      farm: updatedFarm,
-      newOwner: savedNewOwner,
-      oldOwner: currentOwnerMember!,
-    };
   }
 
-  /**
-   * Get member count by role for multiple farms (batch query).
-   * Useful for dashboard overview.
-   */
-  async getMemberCountsByFarm(
-    farmIds: string[],
-  ): Promise<Map<string, Record<FarmMemberRole, number>>> {
-    const members = await this.memberRepo.find({
-      where: { farmId: In(farmIds), isActive: true },
-    });
-
-    const result = new Map<string, Record<FarmMemberRole, number>>();
-
-    farmIds.forEach((farmId) => {
-      const farmMembers = members.filter((m) => m.farmId === farmId);
-      const counts: Record<FarmMemberRole, number> = {
-        [FarmMemberRole.OWNER]: 0,
-        [FarmMemberRole.MANAGER]: 0,
-        [FarmMemberRole.WORKER]: 0,
-      };
-
-      farmMembers.forEach((m) => {
-        counts[m.role]++;
-      });
-
-      result.set(farmId, counts);
-    });
-
-    return result;
-  }
+  // ===========================================================================
+  // ACCESS (signatures unchanged: guards and other modules call these)
+  // ===========================================================================
 
   /**
-   * Validate role-specific requirements.
-   * Private helper method.
+   * Central farm-access check.
+   * IMPORTANT: authorization is based on FarmMember, not Farm.ownerId.
    */
-  private validateRoleRequirements(
-    role: FarmMemberRole,
-    assignedHouseIds?: string[],
-  ): void {
-    if (role === FarmMemberRole.WORKER) {
-      if (!assignedHouseIds || assignedHouseIds.length === 0) {
-        throw new BadRequestException(
-          'Workers must be assigned to at least one house/pen',
+  async verifyAccess(
+    userId: string,
+    farmId: string,
+    requiredRoles?: FarmMemberRole | FarmMemberRole[],
+  ): Promise<FarmMember> {
+    const member = await this.memberRepo.findOne({
+      where: { userId, farmId, removedAt: IsNull() },
+      // removedAt is selected so FarmMember.isActive is correct on this entity.
+      select: ['id', 'userId', 'farmId', 'role', 'removedAt'],
+    });
+
+    if (!member) {
+      throw new ForbiddenException('You do not have access to this farm.');
+    }
+
+    if (requiredRoles) {
+      const allowed = Array.isArray(requiredRoles)
+        ? requiredRoles
+        : [requiredRoles];
+      // Owner has full authority within their farm.
+      if (
+        member.role !== FarmMemberRole.OWNER &&
+        !allowed.includes(member.role)
+      ) {
+        throw new ForbiddenException(
+          `This action requires ${allowed.join(' or ')}.`,
         );
       }
     }
+    return member;
+  }
 
-    if (role === FarmMemberRole.MANAGER && assignedHouseIds?.length) {
-      throw new BadRequestException(
-        'Managers have access to all houses - do not assign specific houses',
+  async assertAccess(userId: string, farmId: string): Promise<void> {
+    const member = await this.memberRepo.findOne({
+      where: { userId, farmId, removedAt: IsNull() },
+      select: ['id'],
+    });
+    if (!member) {
+      throw new ForbiddenException('You do not have access to this farm.');
+    }
+  }
+
+  /** False when access is denied. A database error also denies (fail closed) but is logged. */
+  async hasRole(
+    userId: string,
+    farmId: string,
+    roles: FarmMemberRole | FarmMemberRole[],
+  ): Promise<boolean> {
+    try {
+      await this.verifyAccess(userId, farmId, roles);
+      return true;
+    } catch (err) {
+      if (!(err instanceof ForbiddenException)) {
+        this.logger.error(
+          `Role check failed for user ${userId} on farm ${farmId}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      return false;
+    }
+  }
+
+  async findAccessibleFarms(
+    userId: string,
+  ): Promise<
+    Array<{ farm: Farm; role: FarmMemberRole; joinedAt: Date | null }>
+  > {
+    const memberships = await this.memberRepo.find({
+      where: { userId, removedAt: IsNull() },
+      relations: ['farm'],
+      order: { joinedAt: 'DESC' },
+    });
+    return memberships.map((m) => ({
+      farm: m.farm,
+      role: m.role,
+      joinedAt: m.joinedAt,
+    }));
+  }
+
+  async findMember(userId: string, farmId: string): Promise<FarmMember | null> {
+    return this.memberRepo.findOne({
+      where: { userId, farmId, removedAt: IsNull() },
+    });
+  }
+
+  // ===========================================================================
+  // INTERNALS
+  // ===========================================================================
+
+  private assertSmsAvailable(): void {
+    if (!this.notifier) {
+      throw new ServiceUnavailableException(
+        'SMS delivery of login codes is not configured. Use delivery "handover" for now.',
+      );
+    }
+  }
+
+  private inCooldown(user: User): boolean {
+    if (!user.loginCodeExpiresAt) return false;
+    const issuedAt = user.loginCodeExpiresAt.getTime() - LOGIN_CODE_TTL_MS;
+    return Date.now() - issuedAt < LOGIN_CODE_COOLDOWN_MS;
+  }
+
+  private async hasOtherActiveMemberships(
+    db: EntityManager,
+    userId: string,
+    farmId: string,
+  ): Promise<boolean> {
+    const count = await db
+      .getRepository(FarmMember)
+      .count({ where: { userId, farmId: Not(farmId), removedAt: IsNull() } });
+    return count > 0;
+  }
+
+  private async lockActiveMember(
+    tx: EntityManager,
+    memberId: string,
+    farmId: string,
+  ): Promise<FarmMember> {
+    const member = await tx
+      .getRepository(FarmMember)
+      .createQueryBuilder('m')
+      .setLock('pessimistic_write')
+      .where(
+        'm.id = :memberId AND m.farmId = :farmId AND m.removedAt IS NULL',
+        { memberId, farmId },
+      )
+      .getOne();
+    if (!member) throw new NotFoundException('Active farm member not found');
+    return member;
+  }
+
+  /**
+   * Two requests adding the same new phone number at once collide on a unique
+   * index (a 500 before). Retry once: the second attempt finds the row the
+   * first created and returns a clean 409 ("already a member") or succeeds.
+   */
+  private async withUniqueRetry<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!isUniqueViolation(err)) throw err;
+    }
+    try {
+      return await fn();
+    } catch (err) {
+      if (isUniqueViolation(err)) {
+        throw new ConflictException(
+          'Another request changed this member at the same time. Please try again.',
+        );
+      }
+      throw err;
+    }
+  }
+
+  /** Never throws: the member is already added, a delivery failure is reported, not fatal. */
+  private async sendCodeBySms(
+    phone: string,
+    code: IssuedCode,
+    inviterUserId: string,
+  ): Promise<boolean> {
+    try {
+      const inviter = await this.dataSource
+        .getRepository(User)
+        .findOne({ where: { id: inviterUserId }, select: ['id', 'fullName'] });
+      await (this.notifier as MemberNotifier).sendLoginCode({
+        phone,
+        code: formatLoginCode(code.plaintext),
+        expiresAt: code.expiresAt,
+        invitedByName: inviter?.fullName ?? undefined,
+      });
+      return true;
+    } catch (err) {
+      this.logger.error(
+        `Login code SMS failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      return false;
+    }
+  }
+
+  private async emitSafely(name: string, payload: object): Promise<void> {
+    try {
+      await this.eventEmitter.emitAsync(name, payload);
+    } catch (err) {
+      this.logger.error(
+        `Listener failed for ${name}: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }

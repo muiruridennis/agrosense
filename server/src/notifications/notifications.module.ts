@@ -13,6 +13,7 @@ import { SmsModule } from '../sms/sms.module';
 import { InAppModule } from '../inapp/inapp.module';
 import { PushModule } from '../push/push.module';
 import { QueueModule } from '../queues/queues.module';
+import { FarmMembersModule } from '../farm-members/farm-members.module';
 
 @Module({
   imports: [
@@ -31,6 +32,7 @@ import { QueueModule } from '../queues/queues.module';
     forwardRef(() => InAppModule),
     forwardRef(() => PushModule),
     forwardRef(() => QueueModule),
+    FarmMembersModule
   ],
 
   controllers: [

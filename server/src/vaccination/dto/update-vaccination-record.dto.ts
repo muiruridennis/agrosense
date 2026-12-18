@@ -1,18 +1,23 @@
 import {
-  IsDateString,
   IsEnum,
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
+  Matches,
+  Max,
   MaxLength,
   Min,
 } from 'class-validator';
 
 import { VaccinationRoute } from '../enums/vaccination-route.enum';
 
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
 export class UpdateVaccinationRecordDto {
+  /** null un-links the record from its schedule. */
   @IsOptional()
-  @IsString()
+  @IsUUID()
   scheduleId?: string | null;
 
   @IsOptional()
@@ -26,7 +31,7 @@ export class UpdateVaccinationRecordDto {
   targetDisease?: string | null;
 
   @IsOptional()
-  @IsDateString()
+  @Matches(DAY, { message: 'vaccinationDate must be in YYYY-MM-DD format' })
   vaccinationDate?: string;
 
   @IsString()
@@ -41,6 +46,7 @@ export class UpdateVaccinationRecordDto {
   @IsOptional()
   @IsInt()
   @Min(1)
+  @Max(1_000_000)
   birdsVaccinated?: number;
 
   @IsOptional()
@@ -49,7 +55,7 @@ export class UpdateVaccinationRecordDto {
   batchNumber?: string | null;
 
   @IsOptional()
-  @IsDateString()
+  @Matches(DAY, { message: 'expiryDate must be in YYYY-MM-DD format' })
   expiryDate?: string | null;
 
   @IsOptional()
@@ -59,5 +65,6 @@ export class UpdateVaccinationRecordDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(2000)
   notes?: string | null;
 }

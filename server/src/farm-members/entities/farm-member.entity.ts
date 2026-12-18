@@ -1,10 +1,11 @@
+// farm-members/entities/farm-member.entity.ts
+
 import {
   Column,
   Entity,
   Index,
   JoinColumn,
   ManyToOne,
-  OneToMany,
   Unique,
 } from 'typeorm';
 import { BaseEntity } from '../../common/entities/base.entity';
@@ -12,19 +13,21 @@ import { User } from '../../users/entities/user.entity';
 import { Farm } from '../../farms/entities/farm.entity';
 
 export enum FarmMemberRole {
-  OWNER = 'owner', // full access, owns the farm
-  MANAGER = 'manager', // can review records, manage staff, see all data
-  WORKER = 'worker', // can only submit daily records
+  OWNER = 'owner',
+  MANAGER = 'manager',
+  WORKER = 'worker',
 }
 
-/**
- * FarmMember — a user's role on a specific farm.
- * Allows same user to be owner on one farm, manager on another, worker on a third.
- */
 @Entity('farm_members')
 @Unique(['userId', 'farmId'])
 @Index('idx_farm_members_farm', ['farmId'])
 @Index('idx_farm_members_user', ['userId'])
+// The database, not just the service, guarantees a farm never has two active
+// owners. (Transfers therefore demote the old owner BEFORE promoting the new one.)
+@Index('uq_farm_one_active_owner', ['farmId'], {
+  unique: true,
+  where: `"role" = 'owner' AND "removedAt" IS NULL`,
+})
 export class FarmMember extends BaseEntity {
   @Column({ type: 'uuid' })
   userId!: string;
@@ -32,12 +35,11 @@ export class FarmMember extends BaseEntity {
   @ManyToOne(() => User, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'userId' })
   user!: User;
+
   @Column({ type: 'uuid' })
   farmId!: string;
 
-  @ManyToOne(() => Farm, {
-    onDelete: 'CASCADE',
-  })
+  @ManyToOne(() => Farm, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'farmId' })
   farm!: Farm;
 
@@ -49,19 +51,15 @@ export class FarmMember extends BaseEntity {
   role!: FarmMemberRole;
 
   /**
-   * For workers: which houses are they assigned to?
-   * Stored as a JSON array of house IDs. Workers can only submit records for assigned houses.
-   * For managers/owners: null (they can access all houses).
+   * Removed members are soft-deleted. `removedAt === null` means active.
+   * Do NOT add a separate `isActive` column: it would have to stay in sync
+   * with this one and would eventually drift.
    */
-  @Column({
-    type: 'jsonb',
-    nullable: true,
-    default: null,
-  })
-  assignedHouseIds!: string[] | null;
+  @Column({ type: 'timestamptz', nullable: true })
+  removedAt!: Date | null;
 
-  @Column({ type: 'boolean', default: true })
-  isActive!: boolean;
+  @Column({ type: 'uuid', nullable: true })
+  removedBy!: string | null;
 
   @Column({ type: 'timestamptz', nullable: true })
   joinedAt!: Date | null;
@@ -72,9 +70,11 @@ export class FarmMember extends BaseEntity {
   @Column({ type: 'uuid', nullable: true })
   updatedBy!: string | null;
 
-  @Column({ type: 'timestamptz', nullable: true })
-  removedAt!: Date | null;
-
   @Column({ type: 'text', nullable: true })
   notes!: string | null;
+
+  /** Derived, never stored. Only meaningful when `removedAt` was loaded. */
+  get isActive(): boolean {
+    return this.removedAt === null || this.removedAt === undefined;
+  }
 }

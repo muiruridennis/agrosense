@@ -11,6 +11,10 @@ import { NotificationScheduler } from './tasks/notification.scheduler';
 import { SystemScheduler } from './tasks/system.scheduler';
 
 import { VaccinationModule } from '../vaccination/vaccination.module';
+import { AccountDeletionScheduler } from './tasks/account-deletion.scheduler';
+import { UsersModule } from '../users/users.module';
+import { SalesScheduler } from './tasks/sales.scheduler';
+import { SalesModule } from '../sales/sales.module';
 // NotificationScheduler is still a stub (see tasks/notification.scheduler.ts)
 // — wire in the real NotificationModule here once that TODO is implemented,
 // the same way VaccinationModule is wired in below.
@@ -20,6 +24,8 @@ import { VaccinationModule } from '../vaccination/vaccination.module';
     ScheduleModule.forRoot(),
     TypeOrmModule.forFeature([JobRunLog]),
     VaccinationModule,
+    UsersModule,
+    SalesModule,
   ],
   providers: [
     SchedulerService,
@@ -27,6 +33,8 @@ import { VaccinationModule } from '../vaccination/vaccination.module';
     VaccinationScheduler,
     NotificationScheduler,
     SystemScheduler,
+    AccountDeletionScheduler,
+    SalesScheduler,
   ],
   exports: [SchedulerService],
 })

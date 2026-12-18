@@ -15,6 +15,8 @@ export interface FlockSummaryFlock {
   stage: string | null;
   currentCount: number;
   initialCount: number;
+  farmId?: string;
+  houseId?: string;
   age: FlockSummaryAge;
 }
 
@@ -38,6 +40,7 @@ export interface FlockSummaryFeed {
   latestRecordFeedKg: number | null;
   totalFeedConsumedKg: number;
   feedPerBirdGramsLatest: number | null;
+  populationAtStartOfFeedDay?: number | null;
 }
 
 export interface FlockSummaryHealth {

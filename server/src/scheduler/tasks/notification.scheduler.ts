@@ -11,7 +11,7 @@ export class NotificationScheduler {
    * Periodically checks for scheduled notifications
    * that need to be dispatched.
    */
-  @Cron(SCHEDULER_CRON.EVERY_5_MINUTES, {
+  @Cron(SCHEDULER_CRON.EVERY_HOUR, {
     name: 'notification-schedule-processing',
     timeZone: 'Africa/Nairobi',
   })

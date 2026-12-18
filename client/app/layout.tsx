@@ -5,7 +5,6 @@ import {
   ConditionalFooter,
 } from "@/components/conditional-navbar";
 import "./globals.css";
-import { cn } from "@/lib/utils";
 import { QueryProvider } from "@/providers/query-provider";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider } from "@/providers/auth-provider";

@@ -3,8 +3,7 @@
 import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { z } from "zod";
-import { MapPin, Crosshair, Loader2, Globe } from "lucide-react";
+import { MapPin, Crosshair, Loader2, Globe, X } from "lucide-react";
 import {
   Form,
   FormControl,
@@ -24,17 +23,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { cn } from "@/lib/utils";
 import { FarmFormData, farmSchema } from "../types";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // CONSTANTS
 // ─────────────────────────────────────────────────────────────────────────────
 
-/**
- * Africa-first timezone list — most relevant for AgroSense's market.
- * Add more as the product expands.
- */
 const TIMEZONES = [
   { value: "Africa/Nairobi", label: "East Africa Time — Nairobi (EAT, UTC+3)" },
   {
@@ -131,47 +125,11 @@ interface FarmFormProps {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// LOCATION METHOD TOGGLE
-// ─────────────────────────────────────────────────────────────────────────────
-
-function LocationToggle({
-  value,
-  onChange,
-}: {
-  value: "region" | "gps";
-  onChange: (v: "region" | "gps") => void;
-}) {
-  return (
-    <div className="flex gap-1 rounded-lg border border-border bg-muted/40 p-1">
-      {(["region", "gps"] as const).map((method) => (
-        <button
-          key={method}
-          type="button"
-          onClick={() => onChange(method)}
-          className={cn(
-            "flex flex-1 items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all duration-150",
-            value === method
-              ? "bg-background text-foreground shadow-sm"
-              : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          {method === "region" ? (
-            <>
-              <MapPin className="h-3 w-3" /> Region & Address
-            </>
-          ) : (
-            <>
-              <Crosshair className="h-3 w-3" /> GPS Coordinates
-            </>
-          )}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
 // FORM
+//
+// Required fields are always rendered — no tab, no toggle, no conditional
+// unmount can hide `region` or `areaHectares`. GPS is an additive block
+// that never blocks submission.
 // ─────────────────────────────────────────────────────────────────────────────
 
 export function FarmForm({
@@ -181,8 +139,8 @@ export function FarmForm({
   isLoading = false,
   submitLabel = "Save farm",
 }: FarmFormProps) {
-  const [locationMethod, setLocationMethod] = useState<"region" | "gps">(
-    defaultValues?.location ? "gps" : "region",
+  const [gpsEnabled, setGpsEnabled] = useState(
+    Boolean(defaultValues?.location),
   );
   const [isLocating, setIsLocating] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
@@ -200,6 +158,8 @@ export function FarmForm({
       location: defaultValues?.location ?? undefined,
     },
   });
+
+  const hasCoords = Boolean(form.watch("location"));
 
   const handleGetCurrentLocation = () => {
     setLocationError(null);
@@ -235,7 +195,6 @@ export function FarmForm({
     const current = form.getValues("location");
 
     if (raw === "" || isNaN(parsed)) {
-      // Clear the whole location object if both coords would be empty
       const other =
         field === "latitude" ? current?.longitude : current?.latitude;
       if (other === undefined || isNaN(other)) {
@@ -250,14 +209,28 @@ export function FarmForm({
     });
   };
 
+  const handleDisableGps = () => {
+    // Confirm only when there are coordinates to lose — otherwise the
+    // toggle-off is instant and frictionless.
+    if (hasCoords && !window.confirm("Remove GPS coordinates?")) {
+      return;
+    }
+    setGpsEnabled(false);
+    setLocationError(null);
+    form.setValue("location", undefined);
+  };
+
   return (
     <Form {...form}>
-      {/*
-        The form itself has no max-height — the parent modal/sheet is
-        responsible for scroll containment. This prevents content rendering
-        outside the modal when tab content changes height.
-      */}
-      <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-5">
+      <form
+        onSubmit={form.handleSubmit(onSubmit, (errors) => {
+          // Safety net — surfaces validation failures even if a future
+          // change hides a field's FormMessage. This is what would have
+          // caught the original "silent submit failure" bug immediately.
+          console.error("Farm form validation failed:", errors);
+        })}
+        className="space-y-5"
+      >
         {/* ── Farm name ── */}
         <FormField
           control={form.control}
@@ -292,6 +265,8 @@ export function FarmForm({
                   className="resize-none"
                   rows={3}
                   {...field}
+                  value={field.value ?? ""}
+                  onChange={(e) => field.onChange(e.target.value || undefined)}
                 />
               </FormControl>
               <FormMessage />
@@ -299,169 +274,187 @@ export function FarmForm({
           )}
         />
 
-        {/* ── Location ── */}
+        {/* ── Location — country/county always visible and required ── */}
         <div className="space-y-3">
           <div className="flex items-center gap-2">
             <MapPin className="h-3.5 w-3.5 text-muted-foreground" />
             <span className="text-sm font-medium">Farm location</span>
           </div>
 
-          <LocationToggle value={locationMethod} onChange={setLocationMethod} />
+          <div className="grid grid-cols-2 gap-3">
+            {/* TODO: Replace with a Select when expanding beyond Kenya.
+                See COUNTIES_BY_COUNTRY pattern. */}
+            <FormField
+              control={form.control}
+              name="country"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>
+                    Country <span className="text-destructive">*</span>
+                  </FormLabel>
+                  <FormControl>
+                    <Input
+                      {...field}
+                      readOnly
+                      className="bg-muted/40 cursor-default focus:ring-0"
+                    />
+                  </FormControl>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
 
-          {/* Fixed-height wrapper prevents tab switch from reflowing the modal */}
-          <div className="min-h-[120px]">
-            {locationMethod === "region" ? (
-              <div className="space-y-3">
-                <div className="grid grid-cols-2 gap-3">
-                  {/* Country — read-only for now; extend to Select when expanding markets */}
-                  <FormField
-                    control={form.control}
-                    name="country"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>
-                          Country <span className="text-destructive">*</span>
-                        </FormLabel>
-                        <FormControl>
-                          <Input
-                            {...field}
-                            readOnly
-                            className="bg-muted/40 cursor-default focus:ring-0"
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
-                  {/* County — select from Kenya counties */}
-                  <FormField
-                    control={form.control}
-                    name="region"
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>
-                          County <span className="text-destructive">*</span>
-                        </FormLabel>
-                        <Select
-                          onValueChange={field.onChange}
-                          value={field.value}
-                        >
-                          <FormControl>
-                            <SelectTrigger>
-                              <SelectValue placeholder="Select county" />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent className="max-h-56">
-                            {KENYA_COUNTIES.map((county) => (
-                              <SelectItem key={county} value={county}>
-                                {county}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                </div>
-
-                <FormField
-                  control={form.control}
-                  name="subRegion"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>Sub-county / ward</FormLabel>
-                      <FormControl>
-                        <Input placeholder="e.g., Githunguri" {...field} />
-                      </FormControl>
-                      <FormDescription>
-                        Helps with weather forecasting and advisory services
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {/* GPS auto-detect */}
-                <div className="flex items-center gap-3">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleGetCurrentLocation}
-                    disabled={isLocating}
-                    className="gap-1.5 shrink-0"
-                  >
-                    {isLocating ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Crosshair className="h-3.5 w-3.5" />
-                    )}
-                    {isLocating ? "Locating…" : "Use my location"}
-                  </Button>
-                  <span className="text-xs text-muted-foreground">
-                    or enter coordinates manually
-                  </span>
-                </div>
-
-                {locationError && (
-                  <p className="text-xs text-destructive">{locationError}</p>
-                )}
-
-                <div className="grid grid-cols-2 gap-3">
-                  {/* Latitude */}
-                  <FormItem>
-                    <FormLabel>Latitude</FormLabel>
+            <FormField
+              control={form.control}
+              name="region"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>
+                    County <span className="text-destructive">*</span>
+                  </FormLabel>
+                  <Select onValueChange={field.onChange} value={field.value}>
                     <FormControl>
-                      <Input
-                        type="number"
-                        step="any"
-                        placeholder="-1.0524"
-                        value={form.watch("location.latitude") ?? ""}
-                        onChange={(e) =>
-                          handleCoordInput("latitude", e.target.value)
-                        }
-                      />
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select county" />
+                      </SelectTrigger>
                     </FormControl>
-                    {form.formState.errors.location?.latitude && (
-                      <p className="text-xs text-destructive mt-1">
-                        {form.formState.errors.location.latitude.message}
-                      </p>
-                    )}
-                  </FormItem>
-
-                  {/* Longitude */}
-                  <FormItem>
-                    <FormLabel>Longitude</FormLabel>
-                    <FormControl>
-                      <Input
-                        type="number"
-                        step="any"
-                        placeholder="36.7630"
-                        value={form.watch("location.longitude") ?? ""}
-                        onChange={(e) =>
-                          handleCoordInput("longitude", e.target.value)
-                        }
-                      />
-                    </FormControl>
-                    {form.formState.errors.location?.longitude && (
-                      <p className="text-xs text-destructive mt-1">
-                        {form.formState.errors.location.longitude.message}
-                      </p>
-                    )}
-                  </FormItem>
-                </div>
-
-                <p className="text-xs text-muted-foreground">
-                  GPS coordinates enable weather forecasting and satellite farm
-                  monitoring
-                </p>
-              </div>
-            )}
+                    <SelectContent className="max-h-56">
+                      {KENYA_COUNTIES.map((county) => (
+                        <SelectItem key={county} value={county}>
+                          {county}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
           </div>
+
+          <FormField
+            control={form.control}
+            name="subRegion"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>Sub-county / ward</FormLabel>
+                <FormControl>
+                  <Input
+                    placeholder="e.g., Githunguri"
+                    {...field}
+                    value={field.value ?? ""}
+                    onChange={(e) =>
+                      field.onChange(e.target.value || undefined)
+                    }
+                  />
+                </FormControl>
+                <FormDescription>
+                  Helps with weather forecasting and advisory services
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
+          {/* ── GPS — additive, optional, never hides a required field ── */}
+          {!gpsEnabled ? (
+            <button
+              type="button"
+              onClick={() => setGpsEnabled(true)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
+            >
+              <Crosshair className="h-3.5 w-3.5" />
+              Add precise GPS coordinates (optional)
+            </button>
+          ) : (
+            <div className="space-y-3 rounded-lg border border-border/60 bg-muted/20 p-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-foreground">
+                  GPS coordinates
+                </span>
+                <button
+                  type="button"
+                  onClick={handleDisableGps}
+                  className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-3 w-3" />
+                  Remove
+                </button>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleGetCurrentLocation}
+                  disabled={isLocating}
+                  className="gap-1.5 shrink-0"
+                >
+                  {isLocating ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Crosshair className="h-3.5 w-3.5" />
+                  )}
+                  {isLocating ? "Locating…" : "Use my location"}
+                </Button>
+                <span className="text-xs text-muted-foreground">
+                  or enter coordinates manually
+                </span>
+              </div>
+
+              {locationError && (
+                <p className="text-xs text-destructive">{locationError}</p>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <FormItem>
+                  <FormLabel>Latitude</FormLabel>
+                  <FormControl>
+                    <Input
+                      type="number"
+                      step="any"
+                      placeholder="-1.0524"
+                      value={form.watch("location.latitude") ?? ""}
+                      onChange={(e) =>
+                        handleCoordInput("latitude", e.target.value)
+                      }
+                    />
+                  </FormControl>
+                  {form.formState.errors.location?.latitude && (
+                    <p className="text-xs text-destructive mt-1">
+                      {form.formState.errors.location.latitude.message}
+                    </p>
+                  )}
+                </FormItem>
+
+                <FormItem>
+                  <FormLabel>Longitude</FormLabel>
+                  <FormControl>
+                    <Input
+                      type="number"
+                      step="any"
+                      placeholder="36.7630"
+                      value={form.watch("location.longitude") ?? ""}
+                      onChange={(e) =>
+                        handleCoordInput("longitude", e.target.value)
+                      }
+                    />
+                  </FormControl>
+                  {form.formState.errors.location?.longitude && (
+                    <p className="text-xs text-destructive mt-1">
+                      {form.formState.errors.location.longitude.message}
+                    </p>
+                  )}
+                </FormItem>
+              </div>
+
+              <p className="text-xs text-muted-foreground">
+                GPS coordinates enable weather forecasting and satellite farm
+                monitoring
+              </p>
+            </div>
+          )}
         </div>
 
         {/* ── Farm size ── */}

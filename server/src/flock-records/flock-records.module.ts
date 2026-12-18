@@ -3,11 +3,15 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { FlockRecord } from './entities/flock-record.entity';
 import { FlockRecordsService } from './flock-records.service';
 import { FlockRecordsController } from './flock-records.controller';
+import { FarmFlockRecordsController } from './farm-flock-records.controller';
 import { FlockModule } from '../flock/flock.module';
 import { PricingModule } from '../pricing/pricing.module';
 import { FarmMembersModule } from '../farm-members/farm-members.module';
 import { EggCollection } from './entities/egg-collection.entity';
 import { GrowthRecord } from './entities/growth-record.entity';
+import { FlockRecordConsumption } from './entities/flock-record-consumption.entity';
+import { StockItem } from '../inventory/entities/stock-item.entity';
+import { InventoryModule } from '../inventory/inventory.module';
 
 /**
  * FlockRecordsModule
@@ -28,12 +32,19 @@ import { GrowthRecord } from './entities/growth-record.entity';
  */
 @Module({
   imports: [
-    TypeOrmModule.forFeature([FlockRecord, EggCollection, GrowthRecord]),
+    TypeOrmModule.forFeature([
+      FlockRecord,
+      EggCollection,
+      GrowthRecord,
+      FlockRecordConsumption,
+      StockItem,
+    ]),
     FlockModule,
     PricingModule,
     FarmMembersModule,
+    InventoryModule,
   ],
-  controllers: [FlockRecordsController],
+  controllers: [FlockRecordsController, FarmFlockRecordsController],
   providers: [FlockRecordsService],
   exports: [FlockRecordsService],
 })

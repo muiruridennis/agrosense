@@ -25,12 +25,13 @@ export const typeOrmAsyncConfig: TypeOrmModuleAsyncOptions = {
         __dirname + '/../**/*.entity.ts',
         __dirname + '/../**/*.entity.js',
       ],
-      migrations: ["dist/src/migrations/*.js'", "dist/src/migrations/*.ts'"],
+      migrations: ['dist/src/migrations/*.js', 'src/migrations/*.ts'],
       migrationsTableName: 'migrations',
       extra: {
         charset: 'utf8mb4_unicode_ci',
       },
-      synchronize: true, // Be cautious about using synchronize in production
+      synchronize: false,
+      migrationsRun: false,
       autoLoadEntities: true,
       logging: true,
       ssl: isProduction ? { rejectUnauthorized: false } : false,

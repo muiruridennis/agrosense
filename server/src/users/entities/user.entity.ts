@@ -14,11 +14,11 @@ export enum UserRole {
 @Entity('users')
 export class User extends BaseEntity {
   @Column({ unique: true, nullable: true, type: 'varchar' })
-  email!: string;
+  email!: string | null;
 
   @Index()
-  @Column({ type: 'varchar', unique: true })
-  phoneNumber!: string;
+  @Column({ type: 'varchar', unique: true, nullable: true })
+  phoneNumber!: string | null;
 
   @Column({ type: 'varchar' })
   fullName!: string;
@@ -46,6 +46,33 @@ export class User extends BaseEntity {
 
   @Column({ type: 'varchar', nullable: true })
   currentHashedRefreshToken!: string | null;
+
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  loginCodeHash!: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  loginCodeExpiresAt!: Date | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  deletionRequestedAt: Date | null;
+
+  @Column({ type: 'varchar', length: 20, nullable: true })
+  phoneChangeNewPhone: string | null;
+
+  @Column({ type: 'varchar', length: 64, nullable: true })
+  phoneChangeCodeHash: string | null;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  phoneChangeCodeExpiresAt: Date | null;
+
+  @Column({ type: 'int', default: 0 })
+  phoneChangeAttempts: number;
+
+  @Column({ type: 'timestamptz', nullable: true })
+  deletedAt: Date | null;
+
+  @Column({ type: 'int', default: 0 })
+  loginCodeAttempts!: number;
 
   @OneToMany(() => Farm, (farm) => farm.owner)
   farms!: Farm[];

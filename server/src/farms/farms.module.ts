@@ -10,7 +10,7 @@ import { FarmMembersModule } from '../farm-members/farm-members.module';
 @Module({
   imports: [
     TypeOrmModule.forFeature([Farm]),
-    UsersModule,
+    forwardRef(() => UsersModule),
     forwardRef(() => FarmMembersModule),
   ],
   providers: [FarmsService, FarmOwnerGuard],

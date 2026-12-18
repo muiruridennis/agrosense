@@ -2,13 +2,11 @@
 
 import { Injectable } from '@nestjs/common';
 import { FlockType } from '../flock/enums';
+import { ADULT_AGE_DAYS } from './insight.constants';
 import {
   FlockBenchmarks,
   ProductionBenchmarks,
-  FeedBenchmarks,
-  HealthBenchmarks,
   GrowthBenchmarks,
-  WaterBenchmarks,
 } from './insight.types';
 
 // ─── DEFAULT BENCHMARKS BY FLOCK TYPE ──────────────────────────────────────
@@ -342,9 +340,20 @@ export class BenchmarkService {
   ): GrowthBenchmarks {
     if (type === FlockType.BROILERS) {
       const targetWeight = this.estimateBroilerWeightAtAge(ageDays);
+      // The configured band is an ADULT band (e.g. 1.8-2.8kg). Applying it
+      // to a young chick reads every healthy bird as underweight, so the
+      // tolerance is kept as a proportion of target and re-applied at age.
+      const relativeHalfBand =
+        growth.targetWeight > 0
+          ? (growth.maxWeight - growth.minWeight) / 2 / growth.targetWeight
+          : 0.2;
       return {
         ...growth,
         targetWeight: Math.round(targetWeight * 100) / 100,
+        minWeight:
+          Math.round(Math.max(0.03, targetWeight * (1 - relativeHalfBand)) * 100) / 100,
+        maxWeight:
+          Math.round(targetWeight * (1 + relativeHalfBand) * 100) / 100,
       };
     }
 
@@ -386,18 +395,50 @@ export class BenchmarkService {
     return Math.min(adultTargetWeightKg, weight);
   }
 
+  /**
+   * Whether a static/age-adjusted benchmark may be used to judge this
+   * flock. When false, the insight layer does NOT compare against it —
+   * "don't guess" beats a confident false alarm.
+   */
+  isProductionBenchmarkApplicable(type: FlockType, ageDays: number): boolean {
+    switch (type) {
+      case FlockType.LAYERS:
+      case FlockType.KIENYEJI:
+        return true; // age-adjusted ramp
+      case FlockType.BREEDERS:
+        return ageDays >= ADULT_AGE_DAYS; // static band, adult only
+      default:
+        return false; // broilers do not lay
+    }
+  }
+
+  /**
+   * Feed bands are adult intake. Broiler intake climbs from ~15g to
+   * ~190g across grow-out, so no static band fits at any age.
+   */
+  isFeedBenchmarkApplicable(type: FlockType, ageDays: number): boolean {
+    if (type === FlockType.BROILERS) return false;
+    return ageDays >= ADULT_AGE_DAYS;
+  }
+
+  /** Layers and broilers have age curves; others only once adult. */
+  isGrowthBenchmarkApplicable(type: FlockType, ageDays: number): boolean {
+    if (type === FlockType.LAYERS || type === FlockType.BROILERS) return true;
+    return ageDays >= ADULT_AGE_DAYS;
+  }
+
   private getDefaultBenchmarks(type: FlockType): FlockBenchmarks {
     switch (type) {
       case FlockType.LAYERS:
-        return JSON.parse(JSON.stringify(DEFAULT_LAYER_BENCHMARKS));
+        return structuredClone(DEFAULT_LAYER_BENCHMARKS);
       case FlockType.BROILERS:
-        return JSON.parse(JSON.stringify(DEFAULT_BROILER_BENCHMARKS));
+        return structuredClone(DEFAULT_BROILER_BENCHMARKS);
       case FlockType.KIENYEJI:
-        return JSON.parse(JSON.stringify(DEFAULT_KIENYEJI_BENCHMARKS));
+        return structuredClone(DEFAULT_KIENYEJI_BENCHMARKS);
       case FlockType.BREEDERS:
-        return JSON.parse(JSON.stringify(DEFAULT_BREEDER_BENCHMARKS));
+        return structuredClone(DEFAULT_BREEDER_BENCHMARKS);
       default:
-        return JSON.parse(JSON.stringify(DEFAULT_BROILER_BENCHMARKS));
+        return structuredClone(DEFAULT_BROILER_BENCHMARKS);
     }
   }
 

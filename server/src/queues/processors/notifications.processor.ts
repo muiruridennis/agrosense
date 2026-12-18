@@ -2,7 +2,7 @@ import { Process, Processor } from '@nestjs/bull';
 import type { Job } from 'bull';
 import { Logger, Inject, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, IsNull } from 'typeorm';
 import { Notification } from '../../notifications/entities/notification.entity';
 import {
   NotificationDelivery,
@@ -10,10 +10,7 @@ import {
   NotificationChannel,
 } from '../../notifications/entities/notification-delivery.entity';
 import { NotificationStatus, NotificationPriority } from '../enums';
-import {
-  NOTIFICATION_QUEUE,
-  NOTIFICATION_JOBS,
-} from '../jobs.constants';
+import { NOTIFICATION_QUEUE, NOTIFICATION_JOBS } from '../jobs.constants';
 import { EmailService } from '../../email/email.service';
 import { SmsService } from '../../sms/sms.service';
 import { InAppService } from '../../inapp/inapp.service';
@@ -40,8 +37,6 @@ export class NotificationsProcessor {
     @Inject(forwardRef(() => PushService))
     private readonly pushService: PushService,
   ) {
-    this.logger.log('NOTIFICATION PROCESSOR INSTANTIATED! 🚀🚀🚀');
-
   }
   /**
    * MAIN DELIVERY JOB
@@ -56,7 +51,7 @@ export class NotificationsProcessor {
       channel: NotificationChannel;
     }>,
   ) {
-  console.log('🔥 RECEIVED JOB:', job.id, job.data);
+    console.log('🔥 RECEIVED JOB:', job.id, job.data);
     const { deliveryId, channel } = job.data;
     this.logger.debug(
       `[Job #${job.id}] Processing ${channel} delivery: ${deliveryId}`,
@@ -166,34 +161,28 @@ export class NotificationsProcessor {
     notification: Notification,
     channel: NotificationChannel,
   ): Promise<{ allowed: boolean; reason?: string }> {
-    // No userId = no preferences to check, proceed
     if (!notification.userId) {
       return { allowed: true };
     }
 
-    // Get user preferences
-    const prefs = await this.preferenceRepo.findOne({
-      where: { userId: notification.userId },
-    });
+    const prefs = await this.getNotificationPreferences(notification);
 
-    // No preferences = use defaults (allow all)
     if (!prefs) {
       return { allowed: true };
     }
 
-    // 1. Check if channel is enabled
     const channelKey = this.getChannelKey(channel);
-    if (!prefs.channels[channelKey]) {
+    const channelState = prefs.channels?.[channelKey];
+    if (channelState === false) {
       return {
         allowed: false,
         reason: `${channel} disabled in user preferences`,
       };
     }
 
-    // 2. Check category settings
-    if (notification.category && prefs.categories[notification.category]) {
+    if (notification.category && prefs.categories?.[notification.category]) {
       const categorySetting = prefs.categories[notification.category];
-      if (!categorySetting.enabled) {
+      if (categorySetting.enabled === false) {
         return {
           allowed: false,
           reason: `Category "${notification.category}" disabled`,
@@ -201,24 +190,41 @@ export class NotificationsProcessor {
       }
     }
 
-    // 3. Check quiet hours (unless critical)
     if (prefs.quietHours?.enabled) {
       const isQuiet = this.isInQuietHours(prefs.quietHours);
       const isCritical =
         notification.priority === NotificationPriority.CRITICAL;
 
-      if (isQuiet && !isCritical) {
-        if (!prefs.quietHours.overrideForCritical) {
-          return {
-            allowed: false,
-            reason: `In quiet hours (${prefs.quietHours.start}-${prefs.quietHours.end})`,
-          };
-        }
+      if (isQuiet && !isCritical && !prefs.quietHours.overrideForCritical) {
+        return {
+          allowed: false,
+          reason: `In quiet hours (${prefs.quietHours.start}-${prefs.quietHours.end})`,
+        };
       }
     }
 
-    // 4. All checks passed
     return { allowed: true };
+  }
+
+  private async getNotificationPreferences(
+    notification: Notification,
+  ): Promise<NotificationPreference | null> {
+    if (!notification.userId) {
+      return null;
+    }
+
+    if (notification.farmId) {
+      const farmPrefs = await this.preferenceRepo.findOne({
+        where: { userId: notification.userId, farmId: notification.farmId },
+      });
+      if (farmPrefs) {
+        return farmPrefs;
+      }
+    }
+
+    return this.preferenceRepo.findOne({
+      where: { userId: notification.userId, farmId: IsNull() },
+    });
   }
 
   /**
@@ -267,30 +273,41 @@ export class NotificationsProcessor {
   // DELIVERY METHODS
   // ═══════════════════════════════════════════════════════════════════════════
 
-  private async deliverViaEmail(
-    notification: Notification,
-    delivery: NotificationDelivery,
-  ): Promise<any> {
-    // Get email from multiple sources
-    const email =
-      notification.data?.email ||
-      delivery.recipient ||
-      (notification.userId ? `user-${notification.userId}@farm.local` : null);
 
-    if (!email) {
-      throw new Error(
-        'No email address found in notification or delivery data',
-      );
-    }
+private async deliverViaEmail(
+  notification: Notification,
+  delivery: NotificationDelivery,
+): Promise<any> {
+  // Resolve the actual recipient email.
+  // The user's registered email takes precedence.
+  const email =
+    notification.user?.email ||
+    delivery.recipient ||
+    notification.data?.email;
 
-    this.logger.debug(`Sending email to ${email}`);
+  const recipient = typeof email === 'string' ? email.trim() : '';
 
-    return this.emailService.send({
-      to: email,
-      subject: notification.title,
-      html: notification.body,
-    });
+  // Never attempt delivery to fabricated or invalid addresses.
+  if (
+    !recipient ||
+    recipient.toLowerCase().endsWith('@farm.local')
+  ) {
+    throw new Error(
+      `No valid recipient email found for notification ${notification.id}`,
+    );
   }
+
+  this.logger.debug(
+    `Sending email notification ${notification.id} to ${recipient}`,
+  );
+
+  return this.emailService.send({
+    to: recipient,
+    subject: notification.title,
+    html: notification.body,
+  });
+}
+
 
   private async deliverViaSms(
     notification: Notification,

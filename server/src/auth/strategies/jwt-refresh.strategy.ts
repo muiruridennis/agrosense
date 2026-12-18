@@ -39,9 +39,7 @@ export class JwtRefreshStrategy extends PassportStrategy(
     });
   }
 
-  async validate(request: Request, payload: any) {
-    this.logger.debug('Refresh token payload:', payload);
-    
+  async validate(request: Request, payload: any) {    
     // ✅ Use 'sub' field (matches your auth service)
     const userId = payload.sub ;
     

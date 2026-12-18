@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AlertTriangle } from "lucide-react";
-import { useDeleteFarm } from "../hooks/useFarms";
+import { useDeleteFarm } from "../../../../lib/hooks/useFarms";
 import type { Farm } from "../types";
 
 interface DeleteFarmDialogProps {

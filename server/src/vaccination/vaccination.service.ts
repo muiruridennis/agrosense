@@ -3,6 +3,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -21,6 +22,12 @@ import { CreateVaccinationRecordDto } from './dto/create-vaccination-record.dto'
 import { UpdateVaccinationRecordDto } from './dto/update-vaccination-record.dto';
 import { CreateVaccinationScheduleDto } from './dto/create-vaccination-schedule.dto';
 import { UpdateVaccinationScheduleDto } from './dto/update-vaccination-schedule.dto';
+import { RescheduleVaccinationScheduleDto } from './dto/reschedule-vaccination-schedule.dto';
+import { CancelVaccinationScheduleDto } from './dto/cancel-vaccination-schedule.dto';
+import {
+  RecordListQueryDto,
+  ScheduleListQueryDto,
+} from './dto/vaccination-list-query.dto';
 
 import { VaccinationStatus } from './enums/vaccination-status.enum';
 import {
@@ -35,28 +42,65 @@ import { NotificationPriority } from '../notifications/enums';
 import { FarmMembersService } from '../farm-members/farm-members.service';
 import { FarmMemberRole } from '../farm-members/entities/farm-member.entity';
 
+import {
+  addDays,
+  dayInFarmTimezone,
+  toDayString,
+  todayInFarmTimezone,
+} from '../common/utils/farm-date.util';
+import {
+  AUTO_MATCH_WINDOW_DAYS,
+  DUPLICATE_RECORD_WINDOW_SECONDS,
+  LATE_COMPLETION_WINDOW_DAYS,
+  MISSED_GRACE_PERIOD_DAYS,
+  assertExpiryDay,
+  assertScheduledDay,
+  assertVaccinationDay,
+  canLinkToMissed,
+  chooseMatchingSchedule,
+  effectiveTarget,
+  graceDeadlineDay,
+  isGraceExpired,
+  normalizeText,
+  normalizeVaccineName,
+  resolveCoverage,
+} from './vaccination-rules';
+import {
+  VaccinationActor,
+  canEditRecord,
+  canManageSchedule,
+  canRecordVaccination,
+  canVoidRecord,
+} from './vaccination-permissions';
+
+interface NotificationRecipient {
+  userId: string;
+  farmId: string;
+  phoneNumber: string | null;
+}
+
+/** Per-sweep memo so a sweep over N schedules doesn't make 2N lookups. */
+interface RecipientCache {
+  byFlock: Map<string, NotificationRecipient | null>;
+  ownerByFarm: Map<string, NotificationRecipient | null>;
+}
+
+const newRecipientCache = (): RecipientCache => ({
+  byFlock: new Map(),
+  ownerByFarm: new Map(),
+});
+
+const isUniqueViolation = (error: unknown): boolean => {
+  const e = error as { code?: string; driverError?: { code?: string } };
+  return e?.code === '23505' || e?.driverError?.code === '23505';
+};
+
 @Injectable()
 export class VaccinationService {
   private readonly logger = new Logger(VaccinationService.name);
 
   /** Max rows loaded into memory per batch by the scheduler sweeps. */
   private readonly SCHEDULER_BATCH_SIZE = 200;
-
-  /**
-   * Max distance (in either direction) between a record's vaccination
-   * date and a pending schedule's date for auto-matching to link them.
-   */
-  private readonly AUTO_MATCH_WINDOW_DAYS = 7;
-
-  /**
-   * How many days past scheduledDate a still-PENDING schedule is left
-   * alone before the daily sweep auto-marks it MISSED. Due-today and
-   * just-overdue schedules are deliberately left untouched — a farmer
-   * may still complete them that day or shortly after. Only genuinely
-   * abandoned schedules get auto-transitioned; anything sooner should
-   * stay a manual decision via the existing markScheduleMissed endpoint.
-   */
-  private readonly MISSED_GRACE_PERIOD_DAYS = 3;
 
   constructor(
     @InjectRepository(VaccinationRecord)
@@ -75,139 +119,150 @@ export class VaccinationService {
   ) {}
 
   // ═══════════════════════════════════════════════════════════════════════
-  // VACCINATION RECORDS
+  // RECORDS — what was actually administered
   // ═══════════════════════════════════════════════════════════════════════
 
   async createRecord(
     flockId: string,
     farmId: string,
+    actor: VaccinationActor,
     dto: CreateVaccinationRecordDto,
   ): Promise<VaccinationRecord> {
+    if (!canRecordVaccination(actor)) throw new ForbiddenException();
+
     const flock = await this.flockService.getFlock(flockId, farmId);
-
-    // ── 1. Validate basic inputs ──────────────────────────────────────
-
     this.assertFlockCanReceiveVaccinations(flock);
+
+    const vaccinationDay = dto.vaccinationDate;
+    assertVaccinationDay(vaccinationDay);
+    const expiryDay = dto.expiryDate ?? null;
+    assertExpiryDay(vaccinationDay, expiryDay);
     this.validateBirdsVaccinated(flock, dto.birdsVaccinated);
 
-    const vaccinationDate = new Date(dto.vaccinationDate);
-    this.validateVaccinationDate(vaccinationDate);
+    const vaccineKey = normalizeVaccineName(dto.vaccineName);
 
-    const expiryDate = dto.expiryDate ? new Date(dto.expiryDate) : null;
-    this.validateExpiryDate(vaccinationDate, expiryDate);
-
-    // ── 2. Resolve schedule (fail-fast existence/ownership check only —
-    //      coverage-critical validation happens inside the transaction
-    //      below, against a row-locked read, not this snapshot) ─────────
-
-    if (dto.scheduleId) {
-      await this.findSchedule(flockId, farmId, dto.scheduleId);
+    // Offline retry: same clientRequestId → the original, no second record.
+    if (dto.clientRequestId) {
+      const prior = await this.recordRepository.findOne({
+        where: { flockId, clientRequestId: dto.clientRequestId },
+      });
+      if (prior) return prior;
     }
+    await this.assertNotDuplicateRecord(
+      flockId,
+      vaccineKey,
+      vaccinationDay,
+      dto,
+    );
 
-    // ── 3. Create record in transaction ───────────────────────────────
+    let createdId: string;
+    try {
+      createdId = await this.dataSource.transaction(async (manager) => {
+        let schedule: VaccinationSchedule | null;
 
-    return this.dataSource.transaction(async (manager) => {
-      let schedule: VaccinationSchedule | null = null;
-
-      if (dto.scheduleId) {
-        // ── Schedule explicitly provided ──────────────────────────────
-
-        schedule = await this.lockSchedule(manager, dto.scheduleId);
-
-        if (!schedule) {
-          throw new NotFoundException('Vaccination schedule not found');
-        }
-
-        this.validateScheduleCanReceiveVaccinations(schedule);
-        this.validateRecordMatchesSchedule(schedule, dto);
-        this.validateCoverageLimit(
-          schedule,
-          dto.birdsVaccinated,
-          this.getEffectiveTarget(schedule, flock),
-        );
-      } else {
-        // ── No schedule provided — try to auto-match within a bounded
-        //    date window (never "nearest pending, regardless of distance")
-
-        const candidate = await this.findMatchingPendingSchedule(
-          flockId,
-          dto.vaccineName,
-          vaccinationDate,
-        );
-
-        if (candidate) {
-          schedule = await this.lockSchedule(manager, candidate.id);
-        }
-
-        if (schedule) {
-          this.validateScheduleCanReceiveVaccinations(schedule);
-          this.validateRecordMatchesSchedule(schedule, dto);
-          this.validateCoverageLimit(
-            schedule,
-            dto.birdsVaccinated,
-            this.getEffectiveTarget(schedule, flock),
+        if (dto.scheduleId) {
+          schedule = await this.lockSchedule(manager, dto.scheduleId);
+          if (!schedule || schedule.flockId !== flockId) {
+            throw new NotFoundException(
+              `Vaccination schedule ${dto.scheduleId} not found`,
+            );
+          }
+        } else {
+          schedule = await this.findAndLockMatchingSchedule(
+            manager,
+            flockId,
+            vaccineKey,
+            vaccinationDay,
           );
         }
-      }
 
-      // ── 3a. Create schedule if none exists ─────────────────────────
+        if (!schedule) {
+          schedule = await this.createAutoSchedule(
+            manager,
+            flock,
+            actor,
+            dto,
+            vaccineKey,
+            vaccinationDay,
+          );
+        }
 
-      if (!schedule) {
-        schedule = manager.create(VaccinationSchedule, {
-          flockId,
-          vaccineName: dto.vaccineName,
-          targetDisease: dto.targetDisease ?? null,
-          scheduledDate: vaccinationDate,
-          targetBirds: flock.currentCount,
-          vaccinatedBirds: 0,
-          status: VaccinationStatus.PENDING,
-          notes: 'Auto-created from vaccination record',
-        });
+        this.validateScheduleCanReceiveVaccinations(schedule, vaccinationDay);
+        this.validateRecordMatchesSchedule(
+          schedule,
+          dto.vaccineName,
+          dto.targetDisease ?? null,
+        );
+        this.validateCoverageLimit(
+          schedule.vaccinatedBirds,
+          dto.birdsVaccinated,
+          effectiveTarget(schedule.targetBirds, flock.currentCount),
+        );
 
-        schedule = await manager.save(VaccinationSchedule, schedule);
-      }
+        // A late record reopens a MISSED schedule (and restarts its grace period).
+        this.reopenIfMissed(schedule);
 
-      // ── 3b. Create vaccination record ─────────────────────────────
+        const repo = manager.getRepository(VaccinationRecord);
+        const saved = await repo.save(
+          repo.create({
+            flockId,
+            scheduleId: schedule.id,
+            vaccineName: dto.vaccineName.trim(),
+            targetDisease: dto.targetDisease?.trim() || null,
+            vaccinationDate: vaccinationDay,
+            dose: dto.dose?.trim() || null,
+            route: dto.route,
+            birdsVaccinated: dto.birdsVaccinated,
+            batchNumber: dto.batchNumber?.trim() || null,
+            expiryDate: expiryDay,
+            administeredBy: dto.administeredBy?.trim() || null,
+            notes: dto.notes?.trim() || null,
+            recordedById: actor.id,
+            clientRequestId: dto.clientRequestId ?? null,
+          }),
+        );
 
-      const record = manager.create(VaccinationRecord, {
-        flockId,
-        scheduleId: schedule.id,
-        vaccineName: dto.vaccineName,
-        targetDisease: dto.targetDisease ?? null,
-        vaccinationDate,
-        dose: dto.dose ?? null,
-        route: dto.route,
-        birdsVaccinated: dto.birdsVaccinated,
-        batchNumber: dto.batchNumber ?? null,
-        expiryDate,
-        administeredBy: dto.administeredBy ?? null,
-        notes: dto.notes ?? null,
+        await this.recalculateScheduleCoverage(
+          manager,
+          schedule,
+          flock.currentCount,
+        );
+        return saved.id;
       });
+    } catch (error) {
+      // Lost a clientRequestId race with a concurrent retry → hand back the original.
+      if (isUniqueViolation(error) && dto.clientRequestId) {
+        const prior = await this.recordRepository.findOne({
+          where: { flockId, clientRequestId: dto.clientRequestId },
+        });
+        if (prior) return prior;
+      }
+      throw error;
+    }
 
-      const savedRecord = await manager.save(VaccinationRecord, record);
-
-      // ── 3c. Recalculate schedule coverage against the live flock ───
-
-      await this.recalculateScheduleCoverage(manager, schedule.id, flock);
-
-      return savedRecord;
+    return this.recordRepository.findOneOrFail({
+      where: { id: createdId },
+      relations: { schedule: true },
     });
   }
 
   async findRecords(
     flockId: string,
     farmId: string,
+    query: RecordListQueryDto = {},
   ): Promise<VaccinationRecord[]> {
     await this.flockService.getFlock(flockId, farmId);
 
-    return this.recordRepository.find({
-      where: { flockId },
-      order: {
-        vaccinationDate: 'DESC',
-        createdAt: 'DESC',
-      },
-      relations: ['schedule'],
-    });
+    const qb = this.recordRepository
+      .createQueryBuilder('record')
+      .leftJoinAndSelect('record.schedule', 'schedule')
+      .where('record.flockId = :flockId', { flockId })
+      .andWhere('record.voidedAt IS NULL') // voided records stay on file but off the history
+      .orderBy('record.vaccinationDate', 'DESC')
+      .addOrderBy('record.createdAt', 'DESC');
+    if (query.limit) qb.limit(Number(query.limit));
+
+    return qb.getMany();
   }
 
   async findRecord(
@@ -216,248 +271,287 @@ export class VaccinationService {
     recordId: string,
   ): Promise<VaccinationRecord> {
     await this.flockService.getFlock(flockId, farmId);
-
-    const record = await this.recordRepository.findOne({
-      where: {
-        id: recordId,
-        flockId,
-      },
-      relations: ['schedule'],
-    });
-
-    if (!record) {
-      throw new NotFoundException('Vaccination record not found');
-    }
-
-    return record;
+    return this.getRecordOrThrow(flockId, recordId);
   }
 
   async updateRecord(
     flockId: string,
     farmId: string,
     recordId: string,
+    actor: VaccinationActor,
     dto: UpdateVaccinationRecordDto,
   ): Promise<VaccinationRecord> {
-    const record = await this.findRecord(flockId, farmId, recordId);
     const flock = await this.flockService.getFlock(flockId, farmId);
+    const record = await this.getRecordOrThrow(flockId, recordId);
 
-    // ── 1. Validate dates ─────────────────────────────────────────────
+    if (record.voidedAt) {
+      throw new ConflictException(
+        'A voided vaccination record cannot be edited',
+      );
+    }
+    if (!canEditRecord(record, actor)) {
+      throw new ForbiddenException(
+        'You can only edit vaccination records you entered',
+      );
+    }
 
-    const vaccinationDate = dto.vaccinationDate
-      ? new Date(dto.vaccinationDate)
-      : record.vaccinationDate;
+    const currentDay = toDayString(record.vaccinationDate);
+    const vaccinationDay = dto.vaccinationDate ?? currentDay;
+    if (dto.vaccinationDate !== undefined) assertVaccinationDay(vaccinationDay);
 
-    const expiryDate =
+    const expiryDay =
       dto.expiryDate !== undefined
         ? dto.expiryDate
-          ? new Date(dto.expiryDate)
-          : null
-        : record.expiryDate;
-
-    this.validateVaccinationDate(vaccinationDate);
-    this.validateExpiryDate(vaccinationDate, expiryDate);
-
-    // ── 2. Validate birds vaccinated ─────────────────────────────────
+        : record.expiryDate
+          ? toDayString(record.expiryDate)
+          : null;
+    if (dto.vaccinationDate !== undefined || dto.expiryDate !== undefined) {
+      assertExpiryDay(vaccinationDay, expiryDay);
+    }
 
     if (dto.birdsVaccinated !== undefined) {
       this.validateBirdsVaccinated(flock, dto.birdsVaccinated);
     }
 
-    // ── 3. Track schedule re-link and fail-fast on the new schedule ───
+    const vaccineName = dto.vaccineName?.trim() ?? record.vaccineName;
+    const targetDisease =
+      dto.targetDisease !== undefined
+        ? dto.targetDisease?.trim() || null
+        : record.targetDisease;
+    const birds = dto.birdsVaccinated ?? record.birdsVaccinated;
 
-    const previousScheduleId = record.scheduleId;
-    const scheduleIdChanging =
-      dto.scheduleId !== undefined &&
-      (dto.scheduleId ?? null) !== previousScheduleId;
+    const relinking =
+      dto.scheduleId !== undefined && dto.scheduleId !== record.scheduleId;
+    const targetScheduleId =
+      dto.scheduleId !== undefined ? dto.scheduleId : record.scheduleId;
 
-    if (scheduleIdChanging && dto.scheduleId) {
-      await this.findSchedule(flockId, farmId, dto.scheduleId);
-    }
+    // Re-check the schedule fit whenever something it depends on changes —
+    // not only when the link changes (that gap let a record be edited into a
+    // different vaccine, or past the coverage cap, while still "linked").
+    const identityChanging =
+      relinking ||
+      dto.vaccineName !== undefined ||
+      dto.targetDisease !== undefined;
+    const coverageChanging = relinking || dto.birdsVaccinated !== undefined;
 
-    return this.dataSource.transaction(async (manager) => {
-      // ── 3a. Handle schedule re-linking ────────────────────────────
+    await this.dataSource.transaction(async (manager) => {
+      // Lock in a stable order so two relinks can't deadlock each other.
+      const ids = [...new Set([record.scheduleId, targetScheduleId])]
+        .filter((id): id is string => !!id)
+        .sort();
+      const locked = new Map<string, VaccinationSchedule>();
+      for (const id of ids) {
+        const s = await this.lockSchedule(manager, id);
+        if (s) locked.set(id, s);
+      }
 
-      if (scheduleIdChanging) {
-        const newScheduleId = dto.scheduleId ?? null;
+      const oldSchedule = record.scheduleId
+        ? locked.get(record.scheduleId)
+        : undefined;
+      const newSchedule = targetScheduleId
+        ? locked.get(targetScheduleId)
+        : undefined;
+      if (
+        targetScheduleId &&
+        (!newSchedule || newSchedule.flockId !== flockId)
+      ) {
+        throw new NotFoundException(
+          `Vaccination schedule ${targetScheduleId} not found`,
+        );
+      }
 
-        if (newScheduleId) {
-          const newSchedule = await this.lockSchedule(manager, newScheduleId);
-
-          if (!newSchedule) {
-            throw new NotFoundException('Vaccination schedule not found');
-          }
-
-          // ✅ Validate schedule can receive vaccinations
-          this.validateScheduleCanReceiveVaccinations(newSchedule);
-
-          // ✅ Validate vaccine/disease matches schedule
-          this.validateRecordMatchesScheduleForUpdate(newSchedule, dto, record);
-
-          // ✅ Validate coverage won't exceed target — the sum here
-          //    correctly excludes this record, since it isn't linked to
-          //    newSchedule yet at this point.
-          const existingTotal = await this.getScheduleVaccinatedBirds(
-            manager,
-            newScheduleId,
+      if (newSchedule) {
+        if (relinking) {
+          this.validateScheduleCanReceiveVaccinations(
+            newSchedule,
+            vaccinationDay,
           );
-
-          const birdsVaccinated = dto.birdsVaccinated ?? record.birdsVaccinated;
-          const effectiveTarget = this.getEffectiveTarget(newSchedule, flock);
-
-          if (existingTotal + birdsVaccinated > effectiveTarget) {
-            const remaining = effectiveTarget - existingTotal;
-            throw new BadRequestException(
-              `Vaccination would exceed the scheduled target of ${effectiveTarget} birds. ` +
-                `Remaining coverage capacity: ${remaining} birds.`,
-            );
-          }
+          this.reopenIfMissed(newSchedule);
         }
-
-        record.scheduleId = newScheduleId;
+        if (identityChanging) {
+          this.validateRecordMatchesSchedule(
+            newSchedule,
+            vaccineName,
+            targetDisease,
+          );
+        }
+        if (coverageChanging) {
+          const others = await this.sumVaccinated(
+            manager,
+            newSchedule.id,
+            record.id,
+          );
+          this.validateCoverageLimit(
+            others,
+            birds,
+            effectiveTarget(newSchedule.targetBirds, flock.currentCount),
+          );
+        }
       }
 
-      // ── 3b. Apply field updates ────────────────────────────────────
-
-      if (dto.vaccineName !== undefined) {
-        record.vaccineName = dto.vaccineName;
-      }
-
-      if (dto.targetDisease !== undefined) {
-        record.targetDisease = dto.targetDisease ?? null;
-      }
-
-      if (dto.vaccinationDate !== undefined) {
-        record.vaccinationDate = vaccinationDate;
-      }
-
-      if (dto.dose !== undefined) {
-        record.dose = dto.dose ?? null;
-      }
-
-      if (dto.route !== undefined) {
-        record.route = dto.route;
-      }
-
-      if (dto.birdsVaccinated !== undefined) {
-        record.birdsVaccinated = dto.birdsVaccinated;
-      }
-
-      if (dto.batchNumber !== undefined) {
-        record.batchNumber = dto.batchNumber ?? null;
-      }
-
-      if (dto.expiryDate !== undefined) {
-        record.expiryDate = expiryDate;
-      }
-
+      record.scheduleId = targetScheduleId ?? null;
+      record.vaccineName = vaccineName;
+      record.targetDisease = targetDisease;
+      record.vaccinationDate = vaccinationDay;
+      record.birdsVaccinated = birds;
+      record.expiryDate = expiryDay;
+      if (dto.dose !== undefined) record.dose = dto.dose.trim() || null;
+      if (dto.route !== undefined) record.route = dto.route;
+      if (dto.batchNumber !== undefined)
+        record.batchNumber = dto.batchNumber?.trim() || null;
       if (dto.administeredBy !== undefined) {
-        record.administeredBy = dto.administeredBy ?? null;
+        record.administeredBy = dto.administeredBy?.trim() || null;
       }
+      if (dto.notes !== undefined) record.notes = dto.notes?.trim() || null;
 
-      if (dto.notes !== undefined) {
-        record.notes = dto.notes ?? null;
-      }
+      await manager.getRepository(VaccinationRecord).save(record);
 
-      const savedRecord = await manager.save(VaccinationRecord, record);
-
-      // ── 3c. Recalculate coverage for every schedule this update
-      //        actually touched — the old one (birds just left it) and
-      //        the current one (birds just entered, or a field changed).
-
-      if (scheduleIdChanging && previousScheduleId) {
+      if (oldSchedule && oldSchedule.id !== newSchedule?.id) {
         await this.recalculateScheduleCoverage(
           manager,
-          previousScheduleId,
-          flock,
+          oldSchedule,
+          flock.currentCount,
         );
       }
-
-      if (record.scheduleId) {
+      if (newSchedule) {
         await this.recalculateScheduleCoverage(
           manager,
-          record.scheduleId,
-          flock,
+          newSchedule,
+          flock.currentCount,
         );
       }
-
-      return savedRecord;
     });
+
+    return this.getRecordOrThrow(flockId, recordId);
   }
 
+  /**
+   * "Delete" VOIDS the record: it leaves the flock's history and the
+   * coverage numbers, but stays on file with who removed it and why. A
+   * vaccination history that can be erased is not a history.
+   */
   async deleteRecord(
     flockId: string,
     farmId: string,
     recordId: string,
+    actor: VaccinationActor,
+    reason?: string,
   ): Promise<void> {
-    const record = await this.findRecord(flockId, farmId, recordId);
-    const flock = await this.flockService.getFlock(flockId, farmId);
+    if (!canVoidRecord(actor)) {
+      throw new ForbiddenException(
+        'Only owners and managers can remove vaccination records',
+      );
+    }
+    const voidReason = reason?.trim() || 'Removed by user';
+    if (voidReason.length > 300) {
+      throw new BadRequestException('reason must be at most 300 characters');
+    }
 
-    const scheduleId = record.scheduleId;
+    const flock = await this.flockService.getFlock(flockId, farmId);
+    const existing = await this.getRecordOrThrow(flockId, recordId);
 
     await this.dataSource.transaction(async (manager) => {
-      // ── 1. Delete the record ────────────────────────────────────────
+      const schedule = existing.scheduleId
+        ? await this.lockSchedule(manager, existing.scheduleId)
+        : null;
 
-      await manager.remove(VaccinationRecord, record);
+      const repo = manager.getRepository(VaccinationRecord);
+      const record = await repo.findOne({ where: { id: recordId, flockId } });
+      if (!record)
+        throw new NotFoundException(`Vaccination record ${recordId} not found`);
+      if (record.voidedAt) {
+        throw new ConflictException(
+          'This vaccination record has already been removed',
+        );
+      }
 
-      // ── 2. Recalculate the linked schedule's coverage from scratch —
-      //      not just flip its status, actually re-sum what's left ────
+      record.voidedAt = new Date();
+      record.voidedById = actor.id;
+      record.voidReason = voidReason;
+      await repo.save(record);
 
-      if (scheduleId) {
-        await this.recalculateScheduleCoverage(manager, scheduleId, flock);
+      if (schedule) {
+        await this.recalculateScheduleCoverage(
+          manager,
+          schedule,
+          flock.currentCount,
+        );
       }
     });
   }
 
   // ═══════════════════════════════════════════════════════════════════════
-  // VACCINATION SCHEDULES
+  // SCHEDULES — what is planned
   // ═══════════════════════════════════════════════════════════════════════
 
   async createSchedule(
     flockId: string,
     farmId: string,
+    actor: VaccinationActor,
     dto: CreateVaccinationScheduleDto,
   ): Promise<VaccinationSchedule> {
+    this.assertCanManageSchedules(actor);
+
     const flock = await this.flockService.getFlock(flockId, farmId);
-
     this.assertFlockCanReceiveVaccinations(flock);
-
-    const scheduledDate = new Date(dto.scheduledDate);
-    this.validateDate(scheduledDate, 'Scheduled date');
+    assertScheduledDay(dto.scheduledDate);
 
     if (flock.currentCount <= 0) {
       throw new BadRequestException(
-        'Cannot create a vaccination schedule for a flock with no birds',
+        'Cannot schedule a vaccination for a flock with no birds',
       );
     }
 
-    const schedule = this.scheduleRepository.create({
-      flockId,
-      vaccineName: dto.vaccineName,
-      targetDisease: dto.targetDisease ?? null,
-      scheduledDate,
-      recommendedAgeWeeks: dto.recommendedAgeWeeks ?? null,
-      targetBirds: flock.currentCount,
-      vaccinatedBirds: 0,
-      status: VaccinationStatus.PENDING,
-      notes: dto.notes ?? null,
-    });
-
-    return this.scheduleRepository.save(schedule);
+    try {
+      return await this.scheduleRepository.save(
+        this.scheduleRepository.create({
+          flockId,
+          vaccineName: dto.vaccineName.trim(),
+          vaccineKey: normalizeVaccineName(dto.vaccineName),
+          targetDisease: dto.targetDisease?.trim() || null,
+          scheduledDate: dto.scheduledDate,
+          recommendedAgeWeeks: dto.recommendedAgeWeeks ?? null,
+          status: VaccinationStatus.PENDING,
+          targetBirds: flock.currentCount,
+          vaccinatedBirds: 0,
+          notes: dto.notes?.trim() || null,
+          createdById: actor.id,
+          autoCreated: false,
+        }),
+      );
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new ConflictException(
+          `${dto.vaccineName.trim()} is already scheduled for this flock on ${dto.scheduledDate}`,
+        );
+      }
+      throw error;
+    }
   }
 
   async findSchedules(
     flockId: string,
     farmId: string,
+    query: ScheduleListQueryDto = {},
   ): Promise<VaccinationSchedule[]> {
     await this.flockService.getFlock(flockId, farmId);
 
-    return this.scheduleRepository.find({
-      where: { flockId },
-      order: {
-        scheduledDate: 'ASC',
-      },
-      relations: ['vaccinationRecords'],
-    });
+    const qb = this.scheduleRepository
+      .createQueryBuilder('schedule')
+      .leftJoinAndSelect(
+        'schedule.vaccinationRecords',
+        'record',
+        'record.voidedAt IS NULL',
+      )
+      .where('schedule.flockId = :flockId', { flockId })
+      .orderBy('schedule.scheduledDate', 'ASC');
+    if (query.status)
+      qb.andWhere('schedule.status = :status', { status: query.status });
+    // take(), not limit(): this query joins the one-to-many records relation,
+    // and limit() would count joined ROWS, cutting a schedule's records short.
+    if (query.limit) qb.take(Number(query.limit));
+
+    return qb.getMany();
   }
 
   async findSchedule(
@@ -467,18 +561,23 @@ export class VaccinationService {
   ): Promise<VaccinationSchedule> {
     await this.flockService.getFlock(flockId, farmId);
 
-    const schedule = await this.scheduleRepository.findOne({
-      where: {
-        id: scheduleId,
+    const schedule = await this.scheduleRepository
+      .createQueryBuilder('schedule')
+      .leftJoinAndSelect(
+        'schedule.vaccinationRecords',
+        'record',
+        'record.voidedAt IS NULL',
+      )
+      .where('schedule.id = :scheduleId AND schedule.flockId = :flockId', {
+        scheduleId,
         flockId,
-      },
-      relations: ['vaccinationRecords'],
-    });
-
+      })
+      .getOne();
     if (!schedule) {
-      throw new NotFoundException('Vaccination schedule not found');
+      throw new NotFoundException(
+        `Vaccination schedule ${scheduleId} not found`,
+      );
     }
-
     return schedule;
   }
 
@@ -486,91 +585,196 @@ export class VaccinationService {
     flockId: string,
     farmId: string,
     scheduleId: string,
+    actor: VaccinationActor,
     dto: UpdateVaccinationScheduleDto,
   ): Promise<VaccinationSchedule> {
-    const schedule = await this.findSchedule(flockId, farmId, scheduleId);
+    this.assertCanManageSchedules(actor);
+    await this.flockService.getFlock(flockId, farmId);
 
-    if (schedule.status !== VaccinationStatus.PENDING) {
-      throw new BadRequestException(
-        'Only pending vaccination schedules can be edited',
-      );
+    try {
+      return await this.dataSource.transaction(async (manager) => {
+        const schedule = await this.lockOwnedSchedule(
+          manager,
+          scheduleId,
+          flockId,
+        );
+
+        if (schedule.status !== VaccinationStatus.PENDING) {
+          throw new ConflictException(
+            schedule.status === VaccinationStatus.MISSED
+              ? 'A missed schedule cannot be edited — reschedule it instead'
+              : `A ${schedule.status} schedule cannot be edited`,
+          );
+        }
+
+        if (dto.scheduledDate !== undefined) {
+          assertScheduledDay(dto.scheduledDate);
+          schedule.scheduledDate = dto.scheduledDate;
+        }
+        if (dto.vaccineName !== undefined) {
+          const newKey = normalizeVaccineName(dto.vaccineName);
+          if (newKey !== schedule.vaccineKey) {
+            // Records already logged against this schedule must keep matching it.
+            const linked = await this.sumVaccinated(manager, schedule.id);
+            if (linked > 0) {
+              throw new ConflictException(
+                'Vaccinations are already recorded against this schedule, so its vaccine cannot be changed',
+              );
+            }
+          }
+          schedule.vaccineName = dto.vaccineName.trim();
+          schedule.vaccineKey = newKey;
+        }
+        if (dto.targetDisease !== undefined) {
+          schedule.targetDisease = dto.targetDisease.trim() || null;
+        }
+        if (dto.recommendedAgeWeeks !== undefined) {
+          schedule.recommendedAgeWeeks = dto.recommendedAgeWeeks;
+        }
+        if (dto.notes !== undefined) schedule.notes = dto.notes.trim() || null;
+
+        return manager.getRepository(VaccinationSchedule).save(schedule);
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new ConflictException(
+          'That vaccine is already scheduled for this flock on that date',
+        );
+      }
+      throw error;
     }
-
-    if (dto.vaccineName !== undefined) {
-      schedule.vaccineName = dto.vaccineName;
-    }
-
-    if (dto.targetDisease !== undefined) {
-      schedule.targetDisease = dto.targetDisease ?? null;
-    }
-
-    if (dto.scheduledDate !== undefined) {
-      const scheduledDate = new Date(dto.scheduledDate);
-      this.validateDate(scheduledDate, 'Scheduled date');
-      schedule.scheduledDate = scheduledDate;
-    }
-
-    if (dto.recommendedAgeWeeks !== undefined) {
-      schedule.recommendedAgeWeeks = dto.recommendedAgeWeeks ?? null;
-    }
-
-    if (dto.notes !== undefined) {
-      schedule.notes = dto.notes ?? null;
-    }
-
-    return this.scheduleRepository.save(schedule);
   }
 
-  // ═══════════════════════════════════════════════════════════════════════
-  // SCHEDULE LIFECYCLE
-  // ═══════════════════════════════════════════════════════════════════════
+  /**
+   * Gives a MISSED (or still-pending) schedule a new date. A missed schedule
+   * returns to PENDING with a fresh grace period; its missedAt stays on file,
+   * so compliance can still tell it was once missed.
+   */
+  async rescheduleSchedule(
+    flockId: string,
+    farmId: string,
+    scheduleId: string,
+    actor: VaccinationActor,
+    dto: RescheduleVaccinationScheduleDto,
+  ): Promise<VaccinationSchedule> {
+    this.assertCanManageSchedules(actor);
+    const flock = await this.flockService.getFlock(flockId, farmId);
+    this.assertFlockCanReceiveVaccinations(flock);
+    assertScheduledDay(dto.scheduledDate);
+
+    try {
+      return await this.dataSource.transaction(async (manager) => {
+        const schedule = await this.lockOwnedSchedule(
+          manager,
+          scheduleId,
+          flockId,
+        );
+
+        if (
+          schedule.status !== VaccinationStatus.PENDING &&
+          schedule.status !== VaccinationStatus.MISSED
+        ) {
+          throw new ConflictException(
+            `A ${schedule.status} schedule cannot be rescheduled`,
+          );
+        }
+
+        const from = toDayString(schedule.scheduledDate);
+        const note = `Rescheduled from ${from} to ${dto.scheduledDate}${
+          dto.reason?.trim() ? `: ${dto.reason.trim()}` : ''
+        }`;
+        schedule.notes = [schedule.notes, note].filter(Boolean).join('\n');
+        schedule.scheduledDate = dto.scheduledDate;
+        this.reopenIfMissed(schedule);
+
+        await this.recalculateScheduleCoverage(
+          manager,
+          schedule,
+          flock.currentCount,
+        );
+        return schedule;
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new ConflictException(
+          'That vaccine is already scheduled for this flock on that date',
+        );
+      }
+      throw error;
+    }
+  }
 
   async markScheduleMissed(
     flockId: string,
     farmId: string,
     scheduleId: string,
+    actor: VaccinationActor,
   ): Promise<VaccinationSchedule> {
-    const schedule = await this.findSchedule(flockId, farmId, scheduleId);
+    this.assertCanManageSchedules(actor);
+    await this.flockService.getFlock(flockId, farmId);
 
-    if (schedule.status !== VaccinationStatus.PENDING) {
-      throw new ConflictException(
-        `Cannot mark a ${schedule.status.toLowerCase()} schedule as missed`,
+    return this.dataSource.transaction(async (manager) => {
+      const schedule = await this.lockOwnedSchedule(
+        manager,
+        scheduleId,
+        flockId,
       );
-    }
 
-    if (schedule.scheduledDate >= new Date()) {
-      throw new BadRequestException(
-        'A future vaccination cannot be marked as missed',
-      );
-    }
+      if (schedule.status !== VaccinationStatus.PENDING) {
+        throw new ConflictException(
+          `Only pending schedules can be marked missed (this one is ${schedule.status})`,
+        );
+      }
+      // Compared as calendar days on the FARM's calendar. (The old guard
+      // compared a date string to a Date object, which is always false.)
+      if (toDayString(schedule.scheduledDate) >= todayInFarmTimezone()) {
+        throw new BadRequestException(
+          'A vaccination cannot be marked missed until its scheduled day has passed',
+        );
+      }
 
-    schedule.status = VaccinationStatus.MISSED;
-
-    return this.scheduleRepository.save(schedule);
+      schedule.status = VaccinationStatus.MISSED;
+      schedule.missedAt = new Date();
+      schedule.missedById = actor.id;
+      return manager.getRepository(VaccinationSchedule).save(schedule);
+    });
   }
 
   async cancelSchedule(
     flockId: string,
     farmId: string,
     scheduleId: string,
+    actor: VaccinationActor,
+    dto: CancelVaccinationScheduleDto = {},
   ): Promise<VaccinationSchedule> {
-    const schedule = await this.findSchedule(flockId, farmId, scheduleId);
+    this.assertCanManageSchedules(actor);
+    await this.flockService.getFlock(flockId, farmId);
 
-    if (schedule.status !== VaccinationStatus.PENDING) {
-      throw new ConflictException(
-        `Cannot cancel a ${schedule.status.toLowerCase()} schedule`,
+    return this.dataSource.transaction(async (manager) => {
+      const schedule = await this.lockOwnedSchedule(
+        manager,
+        scheduleId,
+        flockId,
       );
-    }
 
-    schedule.status = VaccinationStatus.CANCELLED;
+      if (
+        schedule.status !== VaccinationStatus.PENDING &&
+        schedule.status !== VaccinationStatus.MISSED
+      ) {
+        throw new ConflictException(
+          `A ${schedule.status} schedule cannot be cancelled`,
+        );
+      }
 
-    return this.scheduleRepository.save(schedule);
+      schedule.status = VaccinationStatus.CANCELLED;
+      schedule.cancelledAt = new Date();
+      schedule.cancelledById = actor.id;
+      schedule.cancelReason = dto.reason?.trim() || null;
+      return manager.getRepository(VaccinationSchedule).save(schedule);
+    });
   }
 
-  // ═══════════════════════════════════════════════════════════════════════
-  // UPCOMING & OVERDUE
-  // ═══════════════════════════════════════════════════════════════════════
-
+  /** Due today or within the next `days` days. */
   async getUpcomingSchedules(
     flockId: string,
     farmId: string,
@@ -578,199 +782,193 @@ export class VaccinationService {
   ): Promise<VaccinationSchedule[]> {
     await this.flockService.getFlock(flockId, farmId);
 
-    if (days < 0 || days > 365) {
-      throw new BadRequestException('Days must be between 0 and 365');
-    }
-
-    const today = this.startOfDay(new Date());
-    const endDate = new Date(today);
-    endDate.setDate(endDate.getDate() + days);
-
+    const today = todayInFarmTimezone();
     return this.scheduleRepository
       .createQueryBuilder('schedule')
       .where('schedule.flockId = :flockId', { flockId })
       .andWhere('schedule.status = :status', {
         status: VaccinationStatus.PENDING,
       })
-      .andWhere('schedule.scheduledDate >= :today', { today })
-      .andWhere('schedule.scheduledDate <= :endDate', { endDate })
+      .andWhere('schedule.scheduledDate BETWEEN :today AND :end', {
+        today,
+        end: addDays(today, days),
+      })
       .orderBy('schedule.scheduledDate', 'ASC')
       .getMany();
   }
 
+  /** PENDING and before today on the farm's calendar. */
   async getOverdueSchedules(
     flockId: string,
     farmId: string,
   ): Promise<VaccinationSchedule[]> {
     await this.flockService.getFlock(flockId, farmId);
 
-    const today = this.startOfDay(new Date());
-
     return this.scheduleRepository
       .createQueryBuilder('schedule')
       .where('schedule.flockId = :flockId', { flockId })
       .andWhere('schedule.status = :status', {
         status: VaccinationStatus.PENDING,
       })
-      .andWhere('schedule.scheduledDate < :today', { today })
+      .andWhere('schedule.scheduledDate < :today', {
+        today: todayInFarmTimezone(),
+      })
       .orderBy('schedule.scheduledDate', 'ASC')
       .getMany();
   }
 
+  // ═══════════════════════════════════════════════════════════════════════
+  // SWEEPS — called by a scheduler (see README: no caller exists in this module)
+  // ═══════════════════════════════════════════════════════════════════════
+
   /**
-   * Entry point for the daily scheduler sweep. Scoped globally (not
-   * per-flock/farm) since this is a system job, not a request handler.
-   *
-   * `checked` is a cheap COUNT of every due-or-overdue PENDING schedule,
-   * for observability. The actual work only ever loads/locks schedules
-   * that are past the grace period — a schedule that's merely due today
-   * is never pulled into memory at all, since we already know tonight's
-   * sweep won't act on it. Processed in bounded batches rather than one
-   * unbounded query, since at scale "every overdue schedule across every
-   * farm" can be a very large set.
+   * 1. Cancels PENDING schedules of CLOSED flocks (nobody will vaccinate a
+   *    flock that no longer exists; leaving them pending meant false
+   *    reminders, then false "missed").
+   * 2. Marks PENDING schedules MISSED once their grace period has passed.
    */
   async processScheduledVaccinations(): Promise<{
     checked: number;
     autoMissed: number;
     failed: number;
+    cancelledForClosedFlocks: number;
   }> {
-    const now = new Date();
+    const today = todayInFarmTimezone();
+    const graceDay = graceDeadlineDay(today);
+    const graceInstant = new Date(
+      Date.now() - MISSED_GRACE_PERIOD_DAYS * 86_400_000,
+    );
+    const cache = newRecipientCache();
 
-    const graceDeadline = new Date(now);
-    graceDeadline.setDate(graceDeadline.getDate() - this.MISSED_GRACE_PERIOD_DAYS);
+    const cancelledForClosedFlocks =
+      await this.cancelPendingSchedulesOfClosedFlocks();
 
-    const checked = await this.scheduleRepository
-      .createQueryBuilder('schedule')
-      .where('schedule.status = :status', { status: VaccinationStatus.PENDING })
-      .andWhere('schedule.scheduledDate <= :now', { now })
-      .getCount();
-
+    let checked = 0;
     let autoMissed = 0;
     let failed = 0;
-    const excludedIds = new Set<string>();
+    let lastId: string | null = null;
 
-    // Repeatedly query "still-eligible" schedules with no OFFSET — a
-    // successful transition removes a row from this WHERE clause, so a
-    // fresh query each batch makes forward progress safely. A schedule
-    // that keeps failing is excluded after its first failure so it can't
-    // stall the sweep indefinitely.
     for (;;) {
       const qb = this.scheduleRepository
         .createQueryBuilder('schedule')
-        .where('schedule.status = :status', { status: VaccinationStatus.PENDING })
-        .andWhere('schedule.scheduledDate <= :graceDeadline', { graceDeadline })
-        .orderBy('schedule.scheduledDate', 'ASC')
+        .innerJoin('schedule.flock', 'flock')
+        .where('schedule.status = :status', {
+          status: VaccinationStatus.PENDING,
+        })
+        .andWhere('schedule.scheduledDate <= :graceDay', { graceDay })
+        .andWhere(
+          '(schedule.reopenedAt IS NULL OR schedule.reopenedAt <= :graceInstant)',
+          {
+            graceInstant,
+          },
+        )
+        .andWhere('flock.status != :closed', { closed: FlockStatus.CLOSED })
+        .orderBy('schedule.id', 'ASC')
         .limit(this.SCHEDULER_BATCH_SIZE);
-
-      if (excludedIds.size > 0) {
-        qb.andWhere('schedule.id NOT IN (:...excludedIds)', {
-          excludedIds: Array.from(excludedIds),
-        });
-      }
+      if (lastId) qb.andWhere('schedule.id > :lastId', { lastId });
 
       const batch = await qb.getMany();
-      if (batch.length === 0) {
-        break;
-      }
+      if (batch.length === 0) break;
 
-      for (const schedule of batch) {
+      for (const candidate of batch) {
+        checked += 1;
         try {
-          const wasMarkedMissed = await this.markScheduleMissedIfStillEligible(
-            schedule.id,
-            graceDeadline,
+          const missed = await this.markScheduleMissedIfStillEligible(
+            candidate.id,
+            graceDay,
           );
-          if (wasMarkedMissed) {
+          if (missed) {
             autoMissed += 1;
-
-            // Fired only after the transaction above has committed — the
-            // lock is already released by this point, and a notification
-            // failure here can't roll back a status change that already
-            // happened. Isolated in its own try/catch: the transition
-            // already succeeded, so a notify failure shouldn't count as
-            // a processing failure or exclude this (already-terminal)
-            // schedule from anything.
             try {
-              await this.notifyScheduleMissed(schedule);
-            } catch (notifyError) {
-              this.logger.error(
-                `Marked schedule ${schedule.id} missed but failed to notify: ${
-                  notifyError instanceof Error ? notifyError.message : String(notifyError)
-                }`,
-              );
+              await this.notifyScheduleMissed(missed, cache);
+            } catch (error) {
+              this.logSweepError('missed-notification', candidate.id, error);
             }
           }
         } catch (error) {
-          // One bad schedule should not prevent the remaining
-          // schedules from being processed.
           failed += 1;
-          excludedIds.add(schedule.id);
-
-          this.logger.error(
-            `Failed to process vaccination schedule ${schedule.id}: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-            error instanceof Error ? error.stack : undefined,
-          );
+          this.logSweepError('auto-miss', candidate.id, error);
         }
       }
 
-      if (batch.length < this.SCHEDULER_BATCH_SIZE) {
-        break;
-      }
+      lastId = batch[batch.length - 1].id;
+      if (batch.length < this.SCHEDULER_BATCH_SIZE) break;
     }
 
-    return { checked, autoMissed, failed };
+    return { checked, autoMissed, failed, cancelledForClosedFlocks };
   }
 
-  /**
-   * Locks the schedule and re-verifies it's still PENDING and still past
-   * the grace deadline before transitioning to MISSED. Both could have
-   * changed since the batch query above ran — a farmer may have just
-   * completed the vaccination (createRecord -> recalculateScheduleCoverage
-   * sets COMPLETED) or rescheduled it forward. Re-checking under the lock,
-   * rather than trusting the batch snapshot, is what makes this safe
-   * against that race and safe to re-run: a second sweep against an
-   * already-MISSED or now-COMPLETED schedule is a no-op.
-   */
+  /** Public so a flock-closure hook can call it directly as well. */
+  async cancelPendingSchedulesOfClosedFlocks(): Promise<number> {
+    const closedFlocksSubQuery = this.scheduleRepository
+      .createQueryBuilder()
+      .subQuery()
+      .select('f.id')
+      .from(Flock, 'f')
+      .where('f.status = :closed')
+      .getQuery();
+
+    const result = await this.scheduleRepository
+      .createQueryBuilder()
+      .update(VaccinationSchedule)
+      .set({
+        status: VaccinationStatus.CANCELLED,
+        cancelledAt: new Date(),
+        cancelledById: null,
+        cancelReason: 'Flock closed',
+      })
+      .where('status = :pending', {
+        pending: VaccinationStatus.PENDING,
+      })
+      .andWhere(`"flockId" IN ${closedFlocksSubQuery}`)
+      .setParameter('closed', FlockStatus.CLOSED)
+      .execute();
+
+    return result.affected ?? 0;
+  }
+
   private async markScheduleMissedIfStillEligible(
     scheduleId: string,
-    graceDeadline: Date,
-  ): Promise<boolean> {
+    graceDay: string,
+  ): Promise<VaccinationSchedule | null> {
     return this.dataSource.transaction(async (manager) => {
       const schedule = await this.lockSchedule(manager, scheduleId);
+      if (!schedule || schedule.status !== VaccinationStatus.PENDING)
+        return null;
 
-      if (!schedule) {
-        return false;
-      }
-
-      if (schedule.status !== VaccinationStatus.PENDING) {
-        return false;
-      }
-
-      if (schedule.scheduledDate > graceDeadline) {
-        return false;
+      // Re-checked UNDER THE LOCK: it may have been rescheduled, reopened or
+      // completed between the batch query and now.
+      const reopenedDay = schedule.reopenedAt
+        ? dayInFarmTimezone(schedule.reopenedAt)
+        : null;
+      if (
+        !isGraceExpired(
+          toDayString(schedule.scheduledDate),
+          reopenedDay,
+          graceDay,
+        )
+      ) {
+        return null;
       }
 
       schedule.status = VaccinationStatus.MISSED;
-      await manager.save(VaccinationSchedule, schedule);
-
-      return true;
+      schedule.missedAt = new Date();
+      schedule.missedById = null; // the sweep
+      return manager.getRepository(VaccinationSchedule).save(schedule);
     });
   }
 
   /**
-   * Entry point for a due-reminder scheduler sweep — distinct from
-   * processScheduledVaccinations (which handles the MISSED transition):
-   * this fires *before* the grace period expires, once per schedule ever
-   * (deduped via NotificationService.hasBeenNotified), so a farmer gets
-   * one heads-up rather than a repeat every morning the cron runs.
+   * Reminds the farm owner about PENDING schedules that are due (today or
+   * earlier) on flocks that are still open. Once per schedule.
    */
   async notifyDueSchedules(): Promise<{
     checked: number;
     notified: number;
     failed: number;
   }> {
-    const now = new Date();
+    const today = todayInFarmTimezone();
+    const cache = newRecipientCache();
     let checked = 0;
     let notified = 0;
     let failed = 0;
@@ -779,63 +977,45 @@ export class VaccinationService {
     for (;;) {
       const qb = this.scheduleRepository
         .createQueryBuilder('schedule')
-        .where('schedule.status = :status', { status: VaccinationStatus.PENDING })
-        .andWhere('schedule.scheduledDate <= :now', { now })
+        .innerJoin('schedule.flock', 'flock')
+        .where('schedule.status = :status', {
+          status: VaccinationStatus.PENDING,
+        })
+        .andWhere('schedule.scheduledDate <= :today', { today })
+        .andWhere('flock.status != :closed', { closed: FlockStatus.CLOSED })
         .orderBy('schedule.id', 'ASC')
         .limit(this.SCHEDULER_BATCH_SIZE);
-
-      if (lastId) {
-        qb.andWhere('schedule.id > :lastId', { lastId });
-      }
+      if (lastId) qb.andWhere('schedule.id > :lastId', { lastId });
 
       const batch = await qb.getMany();
-      if (batch.length === 0) {
-        break;
-      }
+      if (batch.length === 0) break;
 
       for (const schedule of batch) {
         checked += 1;
-
         try {
-          const wasNotified = await this.notifyScheduleDue(schedule);
-          if (wasNotified) {
-            notified += 1;
-          }
+          if (await this.notifyScheduleDue(schedule, cache)) notified += 1;
         } catch (error) {
           failed += 1;
-
-          this.logger.error(
-            `Failed to send due-reminder for vaccination schedule ${schedule.id}: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-            error instanceof Error ? error.stack : undefined,
-          );
+          this.logSweepError('due-reminder', schedule.id, error);
         }
       }
 
       lastId = batch[batch.length - 1].id;
-
-      if (batch.length < this.SCHEDULER_BATCH_SIZE) {
-        break;
-      }
+      if (batch.length < this.SCHEDULER_BATCH_SIZE) break;
     }
 
     return { checked, notified, failed };
   }
 
-  /**
-   * Fired once, right after a schedule transitions to MISSED. Unlike
-   * notifyScheduleDue, no hasBeenNotified dedup check is needed — the
-   * transition itself is the dedup: a schedule can only become MISSED
-   * once (it leaves PENDING for good), so this is naturally called at
-   * most once per schedule.
-   */
-  private async notifyScheduleMissed(schedule: VaccinationSchedule): Promise<void> {
-    const recipient = await this.resolveNotificationRecipient(schedule.flockId);
-
-    if (!recipient) {
-      return;
-    }
+  private async notifyScheduleMissed(
+    schedule: VaccinationSchedule,
+    cache: RecipientCache,
+  ): Promise<void> {
+    const recipient = await this.resolveNotificationRecipient(
+      schedule.flockId,
+      cache,
+    );
+    if (!recipient) return;
 
     await this.notificationService.send(recipient.userId, {
       farmId: recipient.farmId,
@@ -845,32 +1025,26 @@ export class VaccinationService {
       priority: NotificationPriority.HIGH,
       category: VaccinationNotificationType.MISSED,
       data: { scheduleId: schedule.id, flockId: schedule.flockId },
-      reference: {
-        id: schedule.id,
-        type: VACCINATION_SCHEDULE_REFERENCE_TYPE,
-      },
+      reference: { id: schedule.id, type: VACCINATION_SCHEDULE_REFERENCE_TYPE },
     });
   }
 
-  /**
-   * Returns true if a due-reminder was actually sent for this schedule.
-   */
-  private async notifyScheduleDue(schedule: VaccinationSchedule): Promise<boolean> {
-    const recipient = await this.resolveNotificationRecipient(schedule.flockId);
-
-    if (!recipient) {
-      return false;
-    }
+  private async notifyScheduleDue(
+    schedule: VaccinationSchedule,
+    cache: RecipientCache,
+  ): Promise<boolean> {
+    const recipient = await this.resolveNotificationRecipient(
+      schedule.flockId,
+      cache,
+    );
+    if (!recipient) return false;
 
     const alreadyNotified = await this.notificationService.hasBeenNotified(
       VaccinationNotificationType.DUE,
       schedule.id,
       recipient.userId,
     );
-
-    if (alreadyNotified) {
-      return false;
-    }
+    if (alreadyNotified) return false;
 
     await this.notificationService.send(recipient.userId, {
       farmId: recipient.farmId,
@@ -880,66 +1054,108 @@ export class VaccinationService {
       priority: NotificationPriority.HIGH,
       category: VaccinationNotificationType.DUE,
       data: { scheduleId: schedule.id, flockId: schedule.flockId },
-      reference: {
-        id: schedule.id,
-        type: VACCINATION_SCHEDULE_REFERENCE_TYPE,
-      },
+      reference: { id: schedule.id, type: VACCINATION_SCHEDULE_REFERENCE_TYPE },
     });
-
     return true;
   }
 
   /**
-   * Resolves a flock to the farm + userId a vaccination notification
-   * should go to. Currently resolves to the farm's OWNER — escalating to
-   * MANAGER as well (NotificationPreference already models
-   * escalationRules.escalateTo) is a reasonable next step, not built yet
-   * since it wasn't asked for.
+   * Resolves a flock to the farm + owner a notification should go to.
+   * Currently the OWNER only — routing to managers and the people who
+   * actually vaccinate is a planned next step (see README).
    *
-   * getMembers(farmId, requestingUserId) enforces nothing on
-   * requestingUserId itself (that's done by the controller-level
-   * @RequiredRoles guard, per FarmMembersService's own comments) — it's
-   * only used for a debug log line, which is what makes it safe to call
-   * from a system job with no real requesting user. 'system' is a
-   * placeholder for that log line, not a real user id.
+   * getMembers(farmId, requestingUserId) only uses the second argument for a
+   * debug log line, which is what makes it safe from a system job; 'system'
+   * is a placeholder for that line, not a real user id.
    */
-  private async resolveNotificationRecipient(
-    flockId: string,
-  ): Promise<{ userId: string; farmId: string; phoneNumber: string | null } | null> {
-    const flock = await this.flockService.getFlock(flockId);
-    const farmId = flock.house.farmId;
+  // private async resolveNotificationRecipient(
+  //   flockId: string,
+  //   cache: RecipientCache,
+  // ): Promise<NotificationRecipient | null> {
+  //   if (cache.byFlock.has(flockId)) return cache.byFlock.get(flockId) ?? null;
 
-    const members = await this.farmMembersService.getMembers(farmId, 'system');
-    const owner = members.find((member) => member.role === FarmMemberRole.OWNER);
+  //   const flock = await this.flockService.getFlock(flockId);
+  //   const farmId = flock.house.farmId;
+
+  //   if (!cache.ownerByFarm.has(farmId)) {
+  //     const members = await this.farmMembersService.getMembers(
+  //       farmId,
+  //       'system',
+  //     );
+  //     const owner = members.find((m) => m.role === FarmMemberRole.OWNER);
+  //     if (!owner) {
+  //       this.logger.warn(
+  //         `No active owner found for farm ${farmId} — skipping vaccination notifications.`,
+  //       );
+  //     }
+  //     cache.ownerByFarm.set(
+  //       farmId,
+  //       owner
+  //         ? {
+  //             userId: owner.userId,
+  //             farmId,
+  //             phoneNumber: owner.user?.phoneNumber ?? null,
+  //           }
+  //         : null,
+  //     );
+  //   }
+
+  //   const recipient = cache.ownerByFarm.get(farmId) ?? null;
+  //   cache.byFlock.set(flockId, recipient);
+  //   return recipient;
+  // }
+
+  private async resolveNotificationRecipient(
+  flockId: string,
+  cache: RecipientCache,
+): Promise<NotificationRecipient | null> {
+  if (cache.byFlock.has(flockId)) {
+    return cache.byFlock.get(flockId) ?? null;
+  }
+
+  const flock = await this.flockService.getFlock(flockId);
+  const farmId = flock.house.farmId;
+
+  if (!cache.ownerByFarm.has(farmId)) {
+    const members =
+      await this.farmMembersService.findActiveMembersForNotification(
+        farmId,
+      );
+
+    const owner = members.find(
+      (member) => member.role === FarmMemberRole.OWNER,
+    );
 
     if (!owner) {
       this.logger.warn(
-        `No active owner found for farm ${farmId} (flock ${flockId}) — ` +
-        `skipping vaccination notification.`,
+        `No active owner found for farm ${farmId} — skipping vaccination notifications.`,
       );
-      return null;
     }
 
-    return {
-      userId: owner.userId,
+    cache.ownerByFarm.set(
       farmId,
-      phoneNumber: owner.user?.phoneNumber ?? null,
-    };
+      owner
+        ? {
+            userId: owner.userId,
+            farmId,
+            phoneNumber: owner.user?.phoneNumber ?? null,
+          }
+        : null,
+    );
   }
-   /* every non-terminal (PENDING/COMPLETED) schedule from its actual
-   * linked records, via the same recalculateScheduleCoverage used by
-   * every request-time mutation. This is a defensive backstop — it
-   * shouldn't find anything once the request-time paths are correct,
-   * but it's cheap insurance against exactly the class of silent-drift
-   * bug this module had before (stale vaccinatedBirds cache, frozen
-   * target vs. live population). A schedule found to have drifted is
-   * corrected in place and logged; MISSED/CANCELLED schedules are
-   * excluded since their coverage is frozen by design once terminal.
-   *
-   * Paginated by id (not offset) in bounded batches: id is immutable, so
-   * this makes guaranteed forward progress regardless of how many rows
-   * flip between PENDING and COMPLETED mid-sweep — an offset-based page
-   * would risk skipping or re-visiting rows as the underlying set shifts.
+
+  const recipient = cache.ownerByFarm.get(farmId) ?? null;
+  cache.byFlock.set(flockId, recipient);
+
+  return recipient;
+}
+
+  /**
+   * Defensive backstop: re-derives status and coverage of every PENDING or
+   * COMPLETED schedule on an OPEN flock from its actual (non-voided) records,
+   * using the same recalculation as every request-time mutation. Corrects
+   * and counts any drift. Paginated by id (not offset) so rows flipping
+   * mid-sweep can't be skipped or revisited.
    */
   async reconcileScheduleCoverage(): Promise<{
     checked: number;
@@ -954,371 +1170,78 @@ export class VaccinationService {
     for (;;) {
       const qb = this.scheduleRepository
         .createQueryBuilder('schedule')
-        .select(['schedule.id', 'schedule.flockId'])
+        .innerJoinAndSelect('schedule.flock', 'flock')
         .where('schedule.status IN (:...statuses)', {
           statuses: [VaccinationStatus.PENDING, VaccinationStatus.COMPLETED],
         })
+        .andWhere('flock.status != :closed', { closed: FlockStatus.CLOSED })
         .orderBy('schedule.id', 'ASC')
         .limit(this.SCHEDULER_BATCH_SIZE);
-
-      if (lastId) {
-        qb.andWhere('schedule.id > :lastId', { lastId });
-      }
+      if (lastId) qb.andWhere('schedule.id > :lastId', { lastId });
 
       const batch = await qb.getMany();
-      if (batch.length === 0) {
-        break;
-      }
+      if (batch.length === 0) break;
 
-      for (const schedule of batch) {
+      for (const row of batch) {
         checked += 1;
-
         try {
-          const wasCorrected = await this.reconcileSingleSchedule(
-            schedule.id,
-            schedule.flockId,
-          );
-
-          if (wasCorrected) {
+          if (
+            await this.reconcileSingleSchedule(row.id, row.flock.currentCount)
+          ) {
             corrected += 1;
           }
         } catch (error) {
           failed += 1;
-
-          this.logger.error(
-            `Failed to reconcile vaccination schedule ${schedule.id}: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-            error instanceof Error ? error.stack : undefined,
-          );
+          this.logSweepError('reconcile', row.id, error);
         }
       }
 
       lastId = batch[batch.length - 1].id;
-
-      if (batch.length < this.SCHEDULER_BATCH_SIZE) {
-        break;
-      }
+      if (batch.length < this.SCHEDULER_BATCH_SIZE) break;
     }
 
     return { checked, corrected, failed };
   }
 
-  /**
-   * Returns true if reconciliation actually changed vaccinatedBirds or
-   * status for this schedule (i.e. it had drifted from the truth).
-   *
-   * Locks once and reuses that locked read for the before/after
-   * comparison — recalculateScheduleCoverage re-locks internally too
-   * (harmless within the same transaction, just an extra round trip),
-   * so this avoids taking an *unlocked* read for the "before" snapshot
-   * the way an earlier version of this method did.
-   */
   private async reconcileSingleSchedule(
     scheduleId: string,
-    flockId: string,
+    currentCount: number,
   ): Promise<boolean> {
-    // farmId omitted deliberately — this runs as a system job, not on
-    // behalf of a specific farm's request, so there's no farm-ownership
-    // boundary to enforce here (getFlock's farmId check is optional).
-    const flock = await this.flockService.getFlock(flockId);
-
     return this.dataSource.transaction(async (manager) => {
-      const before = await this.lockSchedule(manager, scheduleId);
-
-      if (!before) {
+      const schedule = await this.lockSchedule(manager, scheduleId);
+      if (
+        !schedule ||
+        (schedule.status !== VaccinationStatus.PENDING &&
+          schedule.status !== VaccinationStatus.COMPLETED)
+      ) {
         return false;
       }
-
-      const beforeVaccinatedBirds = before.vaccinatedBirds;
-      const beforeStatus = before.status;
-
-      const after = await this.recalculateScheduleCoverage(
-        manager,
-        scheduleId,
-        flock,
-      );
-
-      if (!after) {
-        return false;
-      }
-
-      const corrected =
-        after.vaccinatedBirds !== beforeVaccinatedBirds ||
-        after.status !== beforeStatus;
-
-      if (corrected) {
-        this.logger.warn(
-          `Reconciled vaccination schedule ${scheduleId}: vaccinatedBirds ` +
-          `${beforeVaccinatedBirds} -> ${after.vaccinatedBirds}, status ` +
-          `${beforeStatus} -> ${after.status}`,
-        );
-      }
-
-      return corrected;
+      return this.recalculateScheduleCoverage(manager, schedule, currentCount);
     });
   }
 
   // ═══════════════════════════════════════════════════════════════════════
-  // VALIDATION METHODS
+  // INTERNAL — locking, coverage, validation
   // ═══════════════════════════════════════════════════════════════════════
 
-  /**
-   * Validate that a schedule can receive vaccinations
-   *
-   * - COMPLETED: Already fully vaccinated
-   * - CANCELLED: Was cancelled
-   * - MISSED: Was missed
-   */
-  private validateScheduleCanReceiveVaccinations(
-    schedule: VaccinationSchedule,
-  ): void {
-    if (schedule.status === VaccinationStatus.COMPLETED) {
-      throw new BadRequestException(
-        `Vaccination schedule is already completed ` +
-          `(${schedule.vaccinatedBirds}/${schedule.targetBirds} birds vaccinated)`,
-      );
-    }
-
-    if (schedule.status === VaccinationStatus.CANCELLED) {
-      throw new BadRequestException('Vaccination schedule has been cancelled');
-    }
-
-    if (schedule.status === VaccinationStatus.MISSED) {
-      throw new BadRequestException(
-        'Vaccination schedule has been marked as missed',
-      );
-    }
-  }
-
-  /**
-   * Validate that the vaccination record matches the scheduled vaccine
-   *
-   * Prevents:
-   * - Recording Gumboro against a Newcastle schedule
-   * - Recording any vaccine against the wrong schedule
-   */
-  private validateRecordMatchesSchedule(
-    schedule: VaccinationSchedule,
-    dto: CreateVaccinationRecordDto,
-  ): void {
-    const scheduleVaccine = schedule.vaccineName.trim().toLowerCase();
-    const recordVaccine = dto.vaccineName.trim().toLowerCase();
-
-    if (recordVaccine !== scheduleVaccine) {
-      throw new BadRequestException(
-        `Vaccine "${dto.vaccineName}" does not match the scheduled vaccine "${schedule.vaccineName}"`,
-      );
-    }
-
-    if (schedule.targetDisease && dto.targetDisease) {
-      const scheduleDisease = schedule.targetDisease.trim().toLowerCase();
-      const recordDisease = dto.targetDisease.trim().toLowerCase();
-
-      if (recordDisease !== scheduleDisease) {
-        throw new BadRequestException(
-          `Target disease "${dto.targetDisease}" does not match the scheduled disease "${schedule.targetDisease}"`,
-        );
-      }
-    }
-  }
-
-  /**
-   * Validate that the vaccination record matches the schedule (for updates)
-   *
-   * Same as above but uses record data as fallback for missing DTO values
-   */
-  private validateRecordMatchesScheduleForUpdate(
-    schedule: VaccinationSchedule,
-    dto: UpdateVaccinationRecordDto,
-    record: VaccinationRecord,
-  ): void {
-    const scheduleVaccine = schedule.vaccineName.trim().toLowerCase();
-    const recordVaccine = (dto.vaccineName ?? record.vaccineName)
-      .trim()
-      .toLowerCase();
-
-    if (recordVaccine !== scheduleVaccine) {
-      throw new BadRequestException(
-        `Vaccine "${recordVaccine}" does not match the scheduled vaccine "${schedule.vaccineName}"`,
-      );
-    }
-
-    if (schedule.targetDisease) {
-      const scheduleDisease = schedule.targetDisease.trim().toLowerCase();
-      const recordDisease = (dto.targetDisease ?? record.targetDisease ?? '')
-        .trim()
-        .toLowerCase();
-
-      if (recordDisease && recordDisease !== scheduleDisease) {
-        throw new BadRequestException(
-          `Target disease "${recordDisease}" does not match the scheduled disease "${schedule.targetDisease}"`,
-        );
-      }
-    }
-  }
-
-  /**
-   * Validate that adding this record won't exceed the schedule's
-   * effective target (see getEffectiveTarget — this is the live flock
-   * population, not necessarily the frozen targetBirds snapshot).
-   */
-  private validateCoverageLimit(
-    schedule: VaccinationSchedule,
-    birdsVaccinated: number,
-    effectiveTarget: number,
-  ): void {
-    const newTotal = schedule.vaccinatedBirds + birdsVaccinated;
-
-    if (newTotal > effectiveTarget) {
-      const remaining = effectiveTarget - schedule.vaccinatedBirds;
-      throw new BadRequestException(
-        `Vaccination would exceed the scheduled target of ${effectiveTarget} birds. ` +
-          `Remaining coverage capacity: ${remaining} birds. ` +
-          `You are attempting to vaccinate ${birdsVaccinated} birds.`,
-      );
-    }
-  }
-
-  /**
-   * Validate the flock can receive new vaccination activity.
-   *
-   * Only CLOSED blocks vaccination — matches FlockService's own
-   * convention (assertEditable, updateStage, suspendFlock all treat
-   * CLOSED as the sole blocking status). SUSPENDED flocks must remain
-   * vaccinable: suspension is commonly a reactive response to a health
-   * event, and reactive/emergency vaccination is exactly what's likely
-   * needed while a flock is suspended.
-   */
-  private assertFlockCanReceiveVaccinations(flock: Flock): void {
-    if (flock.status === FlockStatus.CLOSED) {
-      throw new BadRequestException(
-        `Cannot record or schedule vaccinations for a closed flock ` +
-          `(closed${flock.closureReason ? `: ${flock.closureReason}` : ''})`,
-      );
-    }
-  }
-
-  /**
-   * Validate birds vaccinated doesn't exceed flock population
-   */
-  private validateBirdsVaccinated(flock: Flock, birdsVaccinated: number): void {
-    if (birdsVaccinated > flock.currentCount) {
-      throw new BadRequestException(
-        `birdsVaccinated (${birdsVaccinated}) cannot exceed the flock's current population (${flock.currentCount})`,
-      );
-    }
-  }
-
-  /**
-   * Validate vaccination date is valid
-   */
-  private validateVaccinationDate(vaccinationDate: Date): void {
-    this.validateDate(vaccinationDate, 'Vaccination date');
-  }
-
-  /**
-   * Validate expiry date (if provided) is after vaccination date
-   */
-  private validateExpiryDate(
-    vaccinationDate: Date,
-    expiryDate: Date | null,
-  ): void {
-    if (!expiryDate) {
-      return;
-    }
-
-    this.validateDate(expiryDate, 'Expiry date');
-
-    if (vaccinationDate > expiryDate) {
-      throw new BadRequestException(
-        'Vaccine expiry date cannot be before vaccination date',
-      );
-    }
-  }
-
-  /**
-   * Generic date validator
-   */
-  private validateDate(date: Date | string, label: string): Date {
-    const parsedDate = date instanceof Date ? date : new Date(date);
-
-    if (Number.isNaN(parsedDate.getTime())) {
-      throw new BadRequestException(`${label} is invalid`);
-    }
-
-    return parsedDate;
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════
-  // HELPERS
-  // ═══════════════════════════════════════════════════════════════════════
-
-  /**
-   * Find a matching pending schedule for auto-assignment.
-   *
-   * Requires the record's vaccination date to fall within
-   * AUTO_MATCH_WINDOW_DAYS of the schedule's date — matching on vaccine
-   * name alone (regardless of how far away the schedule is) would let a
-   * record silently auto-link to and complete an unrelated schedule
-   * months away. Picks the closest date within the window, not simply
-   * the earliest pending one.
-   */
-  private async findMatchingPendingSchedule(
+  private async getRecordOrThrow(
     flockId: string,
-    vaccineName: string,
-    vaccinationDate: Date,
-  ): Promise<VaccinationSchedule | null> {
-    const windowStart = new Date(vaccinationDate);
-    windowStart.setDate(windowStart.getDate() - this.AUTO_MATCH_WINDOW_DAYS);
-
-    const windowEnd = new Date(vaccinationDate);
-    windowEnd.setDate(windowEnd.getDate() + this.AUTO_MATCH_WINDOW_DAYS);
-
-    return this.scheduleRepository
-      .createQueryBuilder('schedule')
-      .where('schedule.flockId = :flockId', { flockId })
-      .andWhere('schedule.vaccineName = :vaccineName', { vaccineName })
-      .andWhere('schedule.status = :status', {
-        status: VaccinationStatus.PENDING,
-      })
-      .andWhere('schedule.scheduledDate BETWEEN :windowStart AND :windowEnd', {
-        windowStart,
-        windowEnd,
-      })
-      .orderBy(
-        'ABS(EXTRACT(EPOCH FROM (schedule.scheduledDate - :vaccinationDate)))',
-        'ASC',
-      )
-      .setParameter('vaccinationDate', vaccinationDate)
-      .getOne();
+    recordId: string,
+  ): Promise<VaccinationRecord> {
+    const record = await this.recordRepository.findOne({
+      where: { id: recordId, flockId },
+      relations: { schedule: true },
+    });
+    if (!record) {
+      throw new NotFoundException(`Vaccination record ${recordId} not found`);
+    }
+    return record;
   }
 
   /**
-   * Get total vaccinated birds for a schedule
-   */
-  private async getScheduleVaccinatedBirds(
-    manager: EntityManager,
-    scheduleId: string,
-  ): Promise<number> {
-    const result = await manager
-      .getRepository(VaccinationRecord)
-      .createQueryBuilder('record')
-      .select('COALESCE(SUM(record.birdsVaccinated), 0)', 'total')
-      .where('record.scheduleId = :scheduleId', {
-        scheduleId,
-      })
-      .getRawOne<{ total: string }>();
-
-    return Number(result?.total ?? 0);
-  }
-
-  /**
-   * Fetch a schedule row with a pessimistic write lock, for use inside a
-   * transaction wherever vaccinatedBirds/status will be read-then-written.
-   * Without this, concurrent requests against the same schedule can both
-   * read the same stale coverage count and both pass a limit check that,
-   * combined, overshoots the target (TOCTOU race).
+   * Row-locks a schedule so coverage and status changes serialize. A query
+   * builder (not findOne with relations) because Postgres rejects
+   * FOR UPDATE across an outer join.
    */
   private async lockSchedule(
     manager: EntityManager,
@@ -1332,73 +1255,315 @@ export class VaccinationService {
       .getOne();
   }
 
-  /**
-   * The number of birds a schedule should actually be judged against.
-   *
-   * schedule.targetBirds is a snapshot of the flock's population taken
-   * when the schedule was created/auto-created. Mortality/culls/sales
-   * between then and vaccination day are normal and shrink the flock's
-   * live currentCount — if we kept comparing against the frozen
-   * targetBirds, a schedule could never reach COMPLETED once the flock
-   * shrank below it. Comparing against min(targetBirds, currentCount)
-   * means "vaccinate everyone currently alive" completes the schedule,
-   * while never silently expanding scope if the population grew instead.
-   */
-  private getEffectiveTarget(
-    schedule: VaccinationSchedule,
-    flock: Flock,
-  ): number {
-    return Math.min(schedule.targetBirds, flock.currentCount);
+  private async lockOwnedSchedule(
+    manager: EntityManager,
+    scheduleId: string,
+    flockId: string,
+  ): Promise<VaccinationSchedule> {
+    const schedule = await this.lockSchedule(manager, scheduleId);
+    if (!schedule || schedule.flockId !== flockId) {
+      throw new NotFoundException(
+        `Vaccination schedule ${scheduleId} not found`,
+      );
+    }
+    return schedule;
+  }
+
+  /** The records are the truth; voided ones never count. */
+  private async sumVaccinated(
+    manager: EntityManager,
+    scheduleId: string,
+    excludeRecordId?: string,
+  ): Promise<number> {
+    const qb = manager
+      .getRepository(VaccinationRecord)
+      .createQueryBuilder('record')
+      .select('COALESCE(SUM(record.birdsVaccinated), 0)', 'total')
+      .where('record.scheduleId = :scheduleId', { scheduleId })
+      .andWhere('record.voidedAt IS NULL');
+    if (excludeRecordId)
+      qb.andWhere('record.id != :excludeRecordId', { excludeRecordId });
+
+    const row = await qb.getRawOne<{ total: string }>();
+    return Number(row?.total ?? 0);
   }
 
   /**
-   * Single source of truth for a schedule's vaccinatedBirds/status.
-   *
-   * Always re-sums from the actual linked records (never trusts a prior
-   * increment/decrement) and always re-reads the target against the live
-   * flock population. Used by every code path that changes which records
-   * are linked to a schedule (create, update/relink, delete) so coverage
-   * can never go stale the way the old per-call ad-hoc logic did.
-   *
-   * Only moves a schedule between PENDING and COMPLETED — MISSED and
-   * CANCELLED are terminal states reached only via their own explicit
-   * endpoints and are left untouched here.
+   * Re-derives vaccinatedBirds and status from the records, via the pure
+   * resolveCoverage rule. Returns true when anything actually changed.
    */
   private async recalculateScheduleCoverage(
     manager: EntityManager,
-    scheduleId: string,
-    flock: Flock,
-  ): Promise<VaccinationSchedule | null> {
-    const schedule = await this.lockSchedule(manager, scheduleId);
+    schedule: VaccinationSchedule,
+    currentCount: number,
+  ): Promise<boolean> {
+    const total = await this.sumVaccinated(manager, schedule.id);
+    const outcome = resolveCoverage({
+      status: schedule.status,
+      totalVaccinated: total,
+      effectiveTarget: effectiveTarget(schedule.targetBirds, currentCount),
+      wasMissed: schedule.missedAt !== null,
+      completedLate: schedule.completedLate,
+    });
 
-    if (!schedule) {
-      return null;
-    }
+    const changed =
+      schedule.vaccinatedBirds !== total ||
+      schedule.status !== outcome.status ||
+      schedule.completedLate !== outcome.completedLate;
 
-    const totalVaccinated = await this.getScheduleVaccinatedBirds(
-      manager,
-      scheduleId,
-    );
+    schedule.vaccinatedBirds = total;
+    schedule.status = outcome.status;
+    schedule.completedLate = outcome.completedLate;
+    // Saved even if only reopenIfMissed() changed it, so a caller can mutate
+    // then recalc in one step.
+    await manager.getRepository(VaccinationSchedule).save(schedule);
+    return changed;
+  }
 
-    const effectiveTarget = this.getEffectiveTarget(schedule, flock);
-
-    schedule.vaccinatedBirds = totalVaccinated;
-
-    if (totalVaccinated >= effectiveTarget) {
-      schedule.status = VaccinationStatus.COMPLETED;
-    } else if (schedule.status === VaccinationStatus.COMPLETED) {
+  /** A late record, or a reschedule, brings a MISSED schedule back to PENDING with a fresh grace period. */
+  private reopenIfMissed(schedule: VaccinationSchedule): void {
+    if (schedule.status === VaccinationStatus.MISSED) {
       schedule.status = VaccinationStatus.PENDING;
+      schedule.reopenedAt = new Date();
     }
-
-    return manager.save(VaccinationSchedule, schedule);
   }
 
   /**
-   * Get start of day for date comparisons
+   * Picks the schedule a record should link to (pending ±7 days, else a
+   * missed one within the late window), then locks it and re-checks, since it
+   * may have changed while we waited.
    */
-  private startOfDay(date: Date): Date {
-    const result = new Date(date);
-    result.setHours(0, 0, 0, 0);
-    return result;
+  private async findAndLockMatchingSchedule(
+    manager: EntityManager,
+    flockId: string,
+    vaccineKey: string,
+    vaccinationDay: string,
+  ): Promise<VaccinationSchedule | null> {
+    const candidates = await manager
+      .getRepository(VaccinationSchedule)
+      .createQueryBuilder('schedule')
+      .where('schedule.flockId = :flockId', { flockId })
+      .andWhere('schedule.vaccineKey = :vaccineKey', { vaccineKey })
+      .andWhere('schedule.status IN (:...statuses)', {
+        statuses: [VaccinationStatus.PENDING, VaccinationStatus.MISSED],
+      })
+      .andWhere('schedule.scheduledDate BETWEEN :from AND :to', {
+        from: addDays(vaccinationDay, -LATE_COMPLETION_WINDOW_DAYS),
+        to: addDays(vaccinationDay, AUTO_MATCH_WINDOW_DAYS),
+      })
+      .getMany();
+
+    const asCandidate = (s: VaccinationSchedule) => ({
+      id: s.id,
+      status: s.status,
+      scheduledDate: toDayString(s.scheduledDate),
+      vaccineKey: s.vaccineKey,
+    });
+
+    const chosen = chooseMatchingSchedule(
+      candidates.map(asCandidate),
+      vaccineKey,
+      vaccinationDay,
+    );
+    if (!chosen) return null;
+
+    const locked = await this.lockSchedule(manager, chosen.id);
+    if (!locked) return null;
+    return chooseMatchingSchedule(
+      [asCandidate(locked)],
+      vaccineKey,
+      vaccinationDay,
+    )
+      ? locked
+      : null;
+  }
+
+  /**
+   * A vaccination nobody planned still has to be recorded, so it gets a
+   * schedule of its own (marked autoCreated). Race-safe: the insert is
+   * ON CONFLICT DO NOTHING against the unique "one pending per vaccine per
+   * day" index, then we lock whichever row won.
+   */
+  private async createAutoSchedule(
+    manager: EntityManager,
+    flock: Flock,
+    actor: VaccinationActor,
+    dto: CreateVaccinationRecordDto,
+    vaccineKey: string,
+    vaccinationDay: string,
+  ): Promise<VaccinationSchedule> {
+    await manager
+      .createQueryBuilder()
+      .insert()
+      .into(VaccinationSchedule)
+      .values({
+        flockId: flock.id,
+        vaccineName: dto.vaccineName.trim(),
+        vaccineKey,
+        targetDisease: dto.targetDisease?.trim() || null,
+        scheduledDate: vaccinationDay,
+        recommendedAgeWeeks: null,
+        status: VaccinationStatus.PENDING,
+        targetBirds: flock.currentCount,
+        vaccinatedBirds: 0,
+        notes: 'Auto-created from vaccination record',
+        createdById: actor.id,
+        autoCreated: true,
+      })
+      .orIgnore()
+      .execute();
+
+    const schedule = await manager
+      .getRepository(VaccinationSchedule)
+      .createQueryBuilder('schedule')
+      .setLock('pessimistic_write')
+      .where(
+        'schedule.flockId = :flockId AND schedule.vaccineKey = :vaccineKey ' +
+          'AND schedule.scheduledDate = :day AND schedule.status = :status',
+        {
+          flockId: flock.id,
+          vaccineKey,
+          day: vaccinationDay,
+          status: VaccinationStatus.PENDING,
+        },
+      )
+      .getOne();
+    if (!schedule) {
+      throw new ConflictException(
+        'Could not create or find a schedule for this vaccination — please retry',
+      );
+    }
+    return schedule;
+  }
+
+  /** A double-tap with no clientRequestId: an identical record seconds ago. */
+  private async assertNotDuplicateRecord(
+    flockId: string,
+    vaccineKey: string,
+    vaccinationDay: string,
+    dto: CreateVaccinationRecordDto,
+  ): Promise<void> {
+    const since = new Date(Date.now() - DUPLICATE_RECORD_WINDOW_SECONDS * 1000);
+    const duplicate = await this.recordRepository
+      .createQueryBuilder('record')
+      .where('record.flockId = :flockId', { flockId })
+      .andWhere('record.voidedAt IS NULL')
+      .andWhere('record.vaccinationDate = :vaccinationDay', { vaccinationDay })
+      .andWhere('record.birdsVaccinated = :birds', {
+        birds: dto.birdsVaccinated,
+      })
+      .andWhere('LOWER(TRIM(record.vaccineName)) = :vaccineKey', { vaccineKey })
+      .andWhere("COALESCE(record.batchNumber, '') = :batch", {
+        batch: dto.batchNumber?.trim() ?? '',
+      })
+      .andWhere('record.createdAt >= :since', { since })
+      .getOne();
+
+    if (duplicate) {
+      throw new ConflictException(
+        'An identical vaccination record was saved moments ago. ' +
+          'If this is a different batch of birds, change the details and try again.',
+      );
+    }
+  }
+
+  private validateScheduleCanReceiveVaccinations(
+    schedule: VaccinationSchedule,
+    vaccinationDay: string,
+  ): void {
+    if (schedule.status === VaccinationStatus.COMPLETED) {
+      throw new BadRequestException(
+        `Vaccination schedule is already completed ` +
+          `(${schedule.vaccinatedBirds}/${schedule.targetBirds} birds vaccinated)`,
+      );
+    }
+    if (schedule.status === VaccinationStatus.CANCELLED) {
+      throw new BadRequestException('Vaccination schedule has been cancelled');
+    }
+    if (schedule.status === VaccinationStatus.MISSED) {
+      const scheduledDay = toDayString(schedule.scheduledDate);
+      if (!canLinkToMissed(scheduledDay, vaccinationDay)) {
+        throw new BadRequestException(
+          `This vaccination was due on ${scheduledDay} and was marked missed. ` +
+            `A vaccination more than ${LATE_COMPLETION_WINDOW_DAYS} days after its due date ` +
+            `should be recorded against a rescheduled vaccination instead.`,
+        );
+      }
+    }
+  }
+
+  private validateRecordMatchesSchedule(
+    schedule: VaccinationSchedule,
+    vaccineName: string,
+    targetDisease: string | null,
+  ): void {
+    if (normalizeVaccineName(vaccineName) !== schedule.vaccineKey) {
+      throw new BadRequestException(
+        `Vaccine "${vaccineName}" does not match the scheduled vaccine "${schedule.vaccineName}"`,
+      );
+    }
+
+    if (schedule.targetDisease && targetDisease) {
+      if (
+        normalizeText(targetDisease) !== normalizeText(schedule.targetDisease)
+      ) {
+        throw new BadRequestException(
+          `Target disease "${targetDisease}" does not match the scheduled disease "${schedule.targetDisease}"`,
+        );
+      }
+    }
+  }
+
+  private validateCoverageLimit(
+    alreadyVaccinated: number,
+    adding: number,
+    target: number,
+  ): void {
+    if (alreadyVaccinated + adding > target) {
+      throw new BadRequestException(
+        `Vaccination would exceed the scheduled target of ${target} birds. ` +
+          `Remaining coverage capacity: ${Math.max(0, target - alreadyVaccinated)} birds. ` +
+          `You are attempting to vaccinate ${adding} birds.`,
+      );
+    }
+  }
+
+  /**
+   * NOTE (known limitation, deferred): this compares against the flock's
+   * CURRENT population, not its size on the vaccination day, so a correct
+   * historical entry can be rejected after the flock has shrunk.
+   */
+  private validateBirdsVaccinated(flock: Flock, birdsVaccinated: number): void {
+    if (birdsVaccinated > flock.currentCount) {
+      throw new BadRequestException(
+        `Cannot vaccinate ${birdsVaccinated} birds — the flock currently has ${flock.currentCount}`,
+      );
+    }
+  }
+
+  private assertFlockCanReceiveVaccinations(flock: Flock): void {
+    if (flock.status === FlockStatus.CLOSED) {
+      throw new BadRequestException(
+        `Cannot record or schedule vaccinations for a closed flock ` +
+          `(closed${flock.closureReason ? `: ${flock.closureReason}` : ''})`,
+      );
+    }
+  }
+
+  private assertCanManageSchedules(actor: VaccinationActor): void {
+    if (!canManageSchedule(actor)) {
+      throw new ForbiddenException(
+        'Only owners and managers can plan, change or cancel vaccination schedules',
+      );
+    }
+  }
+
+  private logSweepError(what: string, id: string, error: unknown): void {
+    this.logger.error(
+      `Vaccination ${what} failed for schedule ${id}: ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+      error instanceof Error ? error.stack : undefined,
+    );
   }
 }

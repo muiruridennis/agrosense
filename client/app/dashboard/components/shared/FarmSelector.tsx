@@ -1,6 +1,5 @@
 "use client";
 
-import { useFarms } from "@/lib/hooks/useDashboard";
 import { useSelectedFarm } from "../../hooks/useSelectedFarm";
 import {
   Select,
@@ -10,6 +9,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useFarms } from "@/lib/hooks/useFarms";
 
 export function FarmSelector() {
   const { data: farms, isLoading } = useFarms();

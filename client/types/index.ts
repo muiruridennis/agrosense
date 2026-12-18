@@ -167,6 +167,7 @@ export interface PaginatedResult<T> {
 }
 
 export interface CreateRecordInput {
+  id?: string;
   recordType: RecordType;
   category: RecordCategory;
   amount: number;
@@ -560,7 +561,7 @@ export interface FlockRecord {
   updatedAt: string;
   submittedById: string;
   submittedBy: User;
-  status: "draft" | "submitted" | "reviewed" | "flagged";
+  status: "draft" | "submitted" | "approved" | "flagged";
   reviewNote?: string;
   reviewedById?: string;
   reviewedAt?: string;
@@ -581,7 +582,13 @@ export interface FlockRecord {
   eggRevenue?: number;
   mortalityCost?: number;
   healthRiskScore?: number;
-  mortality;
+  mortality: number;
+  capabilities?: {
+    canEdit: boolean;
+    canSubmit: boolean;
+    canReview: boolean;
+    canDelete: boolean;
+  };
 }
 
 export interface FlockSummary {
@@ -669,7 +676,7 @@ export interface PricingTier {
   id: string;
   farmId: string;
   version: number;
-  status: 'active' | 'archived' | 'scheduled' | 'suspended';
+  status: "active" | "archived" | "scheduled" | "suspended";
   effectiveDate: string | null;
   archivedDate: string | null;
   feedCostPerKg: number;
@@ -695,7 +702,7 @@ export interface PricingHistory {
   id: string;
   pricingTierId: string;
   farmId: string;
-  event: 'created' | 'activated' | 'archived' | 'suspended' | 'restored';
+  event: "created" | "activated" | "archived" | "suspended" | "restored";
   prices: {
     feedCostPerKg: number;
     eggPricePerTray: number;

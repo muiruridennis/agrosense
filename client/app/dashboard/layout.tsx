@@ -1,5 +1,5 @@
 // app/dashboard/layout.tsx
-import { DashboardShell } from "./components/dashboard-shell";
+import { DashboardShell } from "./components/layoutcomp/dashboard-shell";
 
 export const metadata = {
   title: "Dashboard | AgroSense",
