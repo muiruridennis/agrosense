@@ -23,7 +23,9 @@ export interface InventoryAccess {
 }
 
 /** Pure, so it can be tested without React. Unknown role = no rights. */
-export function inventoryAccess(role: string | null | undefined): InventoryAccess {
+export function inventoryAccess(
+  role: string | null | undefined,
+): InventoryAccess {
   const canManage = role === "owner" || role === "manager";
   return {
     role: role ?? null,

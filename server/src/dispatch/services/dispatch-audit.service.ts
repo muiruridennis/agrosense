@@ -1,4 +1,3 @@
-
 import { Injectable } from '@nestjs/common';
 import { EntityManager } from 'typeorm';
 import { DispatchAuditLog } from '../entities/dispatch-audit-log.entity';
@@ -17,25 +16,21 @@ export interface RecordDispatchAuditInput {
 @Injectable()
 export class DispatchAuditService {
   /**
-   * Records an audit event.
-   *
-   * Pass the transaction's EntityManager so the audit entry
-   * commits or rolls back with the corresponding business operation.
+   * Records an audit event. Pass the transaction's EntityManager so the entry
+   * commits or rolls back with the operation it describes.
    */
-  async record(
-    manager: EntityManager,
-    input: RecordDispatchAuditInput,
-  ): Promise<DispatchAuditLog> {
-    const audit = manager.create(DispatchAuditLog, {
-      farmId: input.farmId,
-      dispatchId: input.dispatchId,
-      action: input.action,
-      actorId: input.actorId,
-      reason: input.reason ?? null,
-      changes: input.changes ?? null,
-      metadata: input.metadata ?? null,
-    });
-
-    return manager.save(DispatchAuditLog, audit);
+  async record(manager: EntityManager, input: RecordDispatchAuditInput): Promise<DispatchAuditLog> {
+    return manager.save(
+      DispatchAuditLog,
+      manager.create(DispatchAuditLog, {
+        farmId: input.farmId,
+        dispatchId: input.dispatchId,
+        action: input.action,
+        actorId: input.actorId,
+        reason: input.reason ?? null,
+        changes: input.changes ?? null,
+        metadata: input.metadata ?? null,
+      }),
+    );
   }
 }

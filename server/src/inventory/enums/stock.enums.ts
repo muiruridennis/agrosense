@@ -25,6 +25,10 @@ export enum StockUnit {
   BOTTLE = 'bottle',
   VIAL = 'vial',
   PACKET = 'packet',
+  Piece = 'piece',
+  BOX = 'box',
+  ROLL = 'roll',
+  OTHER = 'other',
 }
 
 export enum StockAdjustmentReason {
@@ -78,6 +82,7 @@ export enum StockConsumptionSource {
   FLOCK_RECORD = 'flock_record',
   HEALTH_EVENT = 'health_event',
   VACCINATION = 'vaccination',
+  DISPATCH = 'dispatch',
 }
 
 /** Which lots the lots list returns. */

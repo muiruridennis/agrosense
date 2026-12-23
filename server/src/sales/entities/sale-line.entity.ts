@@ -11,13 +11,19 @@ import { Sale } from './sale.entity';
  */
 @Entity('sale_lines')
 @Index('uq_sale_line_position', ['saleId', 'position'], { unique: true })
-@Check('chk_sale_line_amounts', '"quantity" > 0 AND "unitPrice" >= 0 AND "lineTotal" >= 0')
+@Check(
+  'chk_sale_line_amounts',
+  '"quantity" > 0 AND "unitPrice" >= 0 AND "lineTotal" >= 0',
+)
 export class SaleLine extends BaseEntity {
   @Column({ type: 'uuid' })
   saleId!: string;
 
   @ManyToOne(() => Sale, (sale) => sale.lines, { onDelete: 'CASCADE' })
-  @JoinColumn({ name: 'saleId', foreignKeyConstraintName: 'FK_sale_lines_sale' })
+  @JoinColumn({
+    name: 'saleId',
+    foreignKeyConstraintName: 'FK_sale_lines_sale',
+  })
   sale!: Sale;
 
   /** 1-based display order within the sale. */
@@ -28,12 +34,11 @@ export class SaleLine extends BaseEntity {
   description!: string;
 
   /**
-   * Egg size/class from grading, when the line is graded eggs. Plain uuid on
-   * purpose (no FK): the grading design is not final and Sales must not
-   * depend on that module's tables.
+   * Inventory item this line sells. Dispatch uses this item to issue stock.
+   * Plain UUID on purpose: Sales does not own the Inventory tables.
    */
   @Column({ type: 'uuid', nullable: true })
-  eggGradeId!: string | null;
+  stockItemId!: string | null;
 
   @Column({
     type: 'numeric',

@@ -12,7 +12,14 @@ import {
   SalesSettings,
 } from './entities';
 import { BUYER_SMS_PORT, UnwiredBuyerSmsAdapter } from './ports/buyer-sms.port';
-import { SALE_SETTLEMENT_PORT, SaleSettlementRegistry } from './ports/sale-settlement.port';
+import {
+  SALE_SETTLEMENT_PORT,
+  SaleSettlementRegistry,
+} from './ports/sale-settlement.port';
+import {
+  SALE_FULFILMENT_PORT,
+  SaleFulfilmentRegistry,
+} from './ports/sale-fulfilment.port';
 import { ReceiptsService } from './receipts/receipts.service';
 import { SalesController } from './sales.controller';
 import { SalesService } from './sales.service';
@@ -39,7 +46,7 @@ import { FarmMembersModule } from '../farm-members/farm-members.module';
       SalesSettings,
       SalesAuditLog,
     ]),
-    FarmMembersModule
+    FarmMembersModule,
   ],
   controllers: [SalesController],
   providers: [
@@ -49,9 +56,17 @@ import { FarmMembersModule } from '../farm-members/farm-members.module';
     ReceiptsService,
     SaleSettlementRegistry,
     { provide: SALE_SETTLEMENT_PORT, useExisting: SaleSettlementRegistry },
+    SaleFulfilmentRegistry,
+    { provide: SALE_FULFILMENT_PORT, useExisting: SaleFulfilmentRegistry },
     // Replace with the notifications-backed adapter once wired.
     { provide: BUYER_SMS_PORT, useClass: UnwiredBuyerSmsAdapter },
   ],
-  exports: [SalesService, BuyersService, AcknowledgementsService, SaleSettlementRegistry],
+  exports: [
+    SalesService,
+    BuyersService,
+    AcknowledgementsService,
+    SaleSettlementRegistry,
+    SaleFulfilmentRegistry,
+  ],
 })
 export class SalesModule {}

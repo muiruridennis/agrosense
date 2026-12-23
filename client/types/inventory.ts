@@ -140,6 +140,16 @@ export interface StockPurchase {
   voidedAt: string | null;
   voidedBy: string | null;
   voidReason: string | null;
+
+  // Payment at purchase time and credit terms (later payments live in Finance).
+  dueDate?: string | null;
+  paidAmount?: number | null;
+  paidDate?: string | null;
+  /** A Finance payment method: cash | mpesa | bank | other */
+  paymentMethod?: string | null;
+  paymentReference?: string | null;
+  financePostedAt?: string | null;
+  financeReversedAt?: string | null;
 }
 
 export interface StockConsumption {
@@ -280,6 +290,15 @@ export interface CreateStockPurchaseInput {
     notes?: string;
     passedQC?: boolean;
   };
+  /** Credit terms: the day the balance is due. */
+  dueDate?: string;
+  /** Paid when the purchase was recorded. Omit for a purchase on credit. */
+  payment?: {
+    amount: number;
+    method: "cash" | "mpesa" | "bank" | "other";
+    reference?: string;
+    paidDate?: string;
+  };
   notes?: string;
 }
 
@@ -368,4 +387,48 @@ export type LotStatus = "available" | "expired" | "depleted" | "all";
 export interface UserReference {
   id: string;
   name: string;
+}
+
+// ── Pending stock (served by the flock-records module) ─────────────────────
+export interface PendingStockBucket {
+  /** Tracking units (kg, dose…). */
+  quantity: number;
+  records: number;
+}
+
+/**
+ * Stock that daily flock records have logged but inventory hasn't deducted:
+ * stock is deducted when a record is APPROVED.
+ */
+export interface PendingStockItem {
+  itemId: string;
+  /** Waiting for review — deducted when approved. */
+  submitted: PendingStockBucket;
+  draft: PendingStockBucket;
+  /** Sent back for correction. */
+  flagged: PendingStockBucket;
+}
+
+// ── Usage summary (GET …/inventory/consumption/summary) ────────────────────
+/** Totals over every matching usage record, not one page of the list. */
+export interface ConsumptionSummary {
+  from: string | null;
+  to: string | null;
+  /** Live (non-voided) records. */
+  records: number;
+  /** Voided records matching the filter; excluded from every total. */
+  voidedRecords: number;
+  /** KES expensed to Finance. */
+  totalCost: number;
+  byItem: Array<{
+    itemId: string;
+    itemName: string;
+    unit: StockUnit;
+    /** In that item's own tracking unit — different units don't add up. */
+    quantity: number;
+    totalCost: number;
+    records: number;
+  }>;
+  /** `flockId: null` = not attributed to a flock (general use). */
+  byFlock: Array<{ flockId: string | null; totalCost: number; records: number }>;
 }

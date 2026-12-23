@@ -239,6 +239,9 @@ class ApiClient {
     });
     return res.data;
   }
+  async download(url: string): Promise<Blob> {
+    const res = await this.http.get<Blob>(url, { responseType: "blob" });
+    return res.data;
+  }
 }
-
 export const apiClient = new ApiClient();

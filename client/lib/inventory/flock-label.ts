@@ -19,9 +19,10 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 export function flockLabel(f: FlockLike): string {
   const name = f.name?.trim();
   if (name) return name;
-  const parts = [f.type && f.type !== "unknown" ? cap(f.type) : "Flock", f.breed].filter(
-    Boolean,
-  );
+  const parts = [
+    f.type && f.type !== "unknown" ? cap(f.type) : "Flock",
+    f.breed,
+  ].filter(Boolean);
   return parts.join(" · ");
 }
 
@@ -30,7 +31,8 @@ export function useFlockLabels(farmId: string) {
   const query = useFarmFlocks(farmId);
   const labels = useMemo(() => {
     const map = new Map<string, string>();
-    for (const f of (query.data ?? []) as FlockLike[]) map.set(f.id, flockLabel(f));
+    for (const f of (query.data ?? []) as FlockLike[])
+      map.set(f.id, flockLabel(f));
     return map;
   }, [query.data]);
   return { labels, isLoading: query.isLoading };

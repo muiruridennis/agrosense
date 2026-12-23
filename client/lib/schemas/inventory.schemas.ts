@@ -80,10 +80,42 @@ export const createStockPurchaseSchema = z
     qcMoisture: z.string().trim().max(100).optional().or(z.literal("")),
     qcNotes: z.string().trim().max(500).optional().or(z.literal("")),
     qcPassed: z.boolean().optional(),
+    // Payment at purchase time and credit terms
+    paymentStatus: z.enum(["paid", "part", "unpaid"]),
+    paymentMethod: z.enum(["cash", "mpesa", "bank", "other"]).optional(),
+    paymentAmount: z.number().positive("Enter the amount paid").optional(),
+    paymentReference: z.string().trim().max(100).optional().or(z.literal("")),
+    paidDate: isoDate.optional().or(z.literal("")),
+    dueDate: isoDate.optional().or(z.literal("")),
   })
   .refine((data) => !data.expiryDate || data.expiryDate >= data.purchaseDate, {
     message: "Expiry date must be on or after the purchase date",
     path: ["expiryDate"],
+  })
+  .superRefine((data, ctx) => {
+    const add = (path: string, message: string) =>
+      ctx.addIssue({ code: "custom", message, path: [path] });
+
+    if (data.dueDate && data.dueDate < data.purchaseDate) {
+      add("dueDate", "The due date is before the purchase date");
+    }
+    if (data.paymentStatus === "unpaid") return;
+
+    if (!data.paymentMethod) add("paymentMethod", "Choose how it was paid");
+    if (data.paidDate && data.paidDate < data.purchaseDate) {
+      add("paidDate", "The payment date is before the purchase date");
+    }
+    if (data.paymentStatus === "part") {
+      const total = Math.round(data.quantity * data.costPerUnit * 100) / 100;
+      if (data.paymentAmount === undefined) {
+        add("paymentAmount", "Enter the amount paid");
+      } else if (data.paymentAmount >= total) {
+        add(
+          "paymentAmount",
+          "That is the full amount — choose “Paid in full” instead",
+        );
+      }
+    }
   });
 
 export type CreateStockPurchaseFormValues = z.infer<
@@ -96,9 +128,9 @@ export const createStockConsumptionSchema = z
     itemId: z.uuid(),
     consumptionDate: isoDate,
     quantity: z.number().positive("Quantity must be greater than zero"),
-    flockId: z.uuid().nullable().optional(),
+    flockId: z.string().uuid().nullable().optional(),
     sourceType: z.enum(SOURCE_TYPE_VALUES).optional(),
-    sourceId: z.uuid().nullable().optional(),
+    sourceId: z.string().uuid().nullable().optional(),
     consumptionReason: z.string().trim().max(200).optional().or(z.literal("")),
     notes: z.string().trim().max(1000).optional().or(z.literal("")),
   })
@@ -130,7 +162,7 @@ export const createStockAdjustmentSchema = z
     if (data.reason === StockAdjustmentReason.RECOUNT) {
       if (data.countedQuantity === undefined) {
         ctx.addIssue({
-          code: "custom",
+          code: z.ZodIssueCode.custom,
           message: "Counted quantity is required for a recount",
           path: ["countedQuantity"],
         });
@@ -138,7 +170,7 @@ export const createStockAdjustmentSchema = z
     } else {
       if (data.quantity === undefined || data.quantity <= 0) {
         ctx.addIssue({
-          code: "custom",
+          code: z.ZodIssueCode.custom,
           message: "Quantity to remove is required",
           path: ["quantity"],
         });
@@ -160,7 +192,6 @@ export const resolveAlertSchema = z.object({
   notes: z.string().trim().max(500).optional().or(z.literal("")),
 });
 export type ResolveAlertFormValues = z.infer<typeof resolveAlertSchema>;
-
 
 export const updateStockItemSchema = z.object({
   category: z.enum(CATEGORY_VALUES).optional(),

@@ -16,7 +16,7 @@ export default new DataSource({
     __dirname + '/../**/*.entity.ts',
     __dirname + '/../**/*.entity.js',
   ],
-  migrations: [__dirname + '/src/migrations/*.ts'],
+  migrations: [__dirname + '/migrations/*.ts'],
   migrationsTableName: 'migrations',
   extra: {
     charset: 'utf8mb4_unicode_ci',
@@ -25,6 +25,6 @@ export default new DataSource({
   migrationsRun: false,
   logging: true,
 });
-//docker compose exec server npm run typeorm:generate-migration --name=add-vaccination-coverage
-//docker compose cp server:/app/migrations/1786377203765-add-vaccination-coverage.ts ./migrations
+//docker compose exec server npm run typeorm:generate-migration --name=add-dispatch-authorization
+//docker compose cp server:/app/migrations/GENERATED_FILENAME.ts ./server/migrations/
 // docker compose exec server npm run typeorm:run-migrations

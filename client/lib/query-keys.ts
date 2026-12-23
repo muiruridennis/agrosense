@@ -32,7 +32,7 @@ export const farmKeys = {
     [...farmKeys.all, farmId, "inventory"] as const,
 
   alerts: (farmId: string) => [...farmKeys.all, farmId, "alerts"] as const,
-   flockRecords: (farmId: string, filters: FarmRecordsFilters) =>
+  flockRecords: (farmId: string, filters: FarmRecordsFilters) =>
     [...farmKeys.all, farmId, "flock-records", filters] as const,
 
   missingRecords: (farmId: string, date: string) =>
@@ -390,4 +390,49 @@ export const healthKeys = {
 
   withdrawals: (farmId: string, date: string) =>
     [...healthKeys.all(farmId), "withdrawals", date] as const,
+};
+
+// ── Sales ─────────────────────────────────────────────────────────────────
+export const salesKeys = {
+  all: ["sales"] as const,
+  lists: (farmId: string) => [...salesKeys.all, farmId, "list"] as const,
+  list: (farmId: string, filters?: unknown) =>
+    filters === undefined
+      ? ([...salesKeys.lists(farmId)] as const)
+      : ([...salesKeys.lists(farmId), filters] as const),
+  listFiltered: (farmId: string, filters: unknown) =>
+    [...salesKeys.lists(farmId), filters] as const,
+  details: (farmId: string) => [...salesKeys.all, farmId, "detail"] as const,
+  detail: (farmId: string, saleId: string) =>
+    [...salesKeys.details(farmId), saleId] as const,
+  payments: (farmId: string, saleId: string, includeVoided?: boolean) =>
+    includeVoided === undefined
+      ? ([...salesKeys.detail(farmId, saleId), "payments"] as const)
+      : ([
+          ...salesKeys.detail(farmId, saleId),
+          "payments",
+          includeVoided,
+        ] as const),
+  acknowledgement: (farmId: string, saleId: string) =>
+    [...salesKeys.detail(farmId, saleId), "ack"] as const,
+  buyers: (farmId: string) => [...salesKeys.all, farmId, "buyers"] as const,
+  buyerList: (farmId: string, filters?: unknown) =>
+    filters === undefined
+      ? ([...salesKeys.buyers(farmId)] as const)
+      : ([...salesKeys.buyers(farmId), filters] as const),
+  buyersFiltered: (farmId: string, filters: unknown) =>
+    [...salesKeys.buyers(farmId), filters] as const,
+  buyer: (farmId: string, buyerId: string) =>
+    [...salesKeys.buyers(farmId), "detail", buyerId] as const,
+};
+
+export const dispatchKeys = {
+  all: ["dispatch"] as const,
+  list: (farmId: string) => [...dispatchKeys.all, farmId, "list"] as const,
+  listFiltered: (farmId: string, filters: Record<string, unknown>) =>
+    [...dispatchKeys.list(farmId), filters] as const,
+  detail: (farmId: string, dispatchId: string) =>
+    [...dispatchKeys.all, farmId, "detail", dispatchId] as const,
+  history: (farmId: string, dispatchId: string) =>
+    [...dispatchKeys.detail(farmId, dispatchId), "history"] as const,
 };

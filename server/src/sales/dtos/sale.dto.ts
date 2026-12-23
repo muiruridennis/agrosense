@@ -20,6 +20,11 @@ import { SaleCategory, SalePaymentMethod, SaleUnit } from '../enums/sale.enums';
 import { MAX_SALE_LINES } from '../utils/sale-calc';
 
 export class SaleLineDto {
+  /** Existing line id when updating; omitted for a new line. */
+  @IsOptional()
+  @IsUUID()
+  id?: string;
+
   @IsString()
   @IsNotEmpty()
   @MaxLength(150)
@@ -38,10 +43,10 @@ export class SaleLineDto {
   @Max(1_000_000_000)
   unitPrice!: number;
 
-  /** Egg size/class from grading, when the line is graded eggs. */
+  /** Inventory item this line sells. Dispatch uses this to issue stock. */
   @IsOptional()
   @IsUUID()
-  eggGradeId?: string;
+  stockItemId?: string;
 }
 
 /** Optional: record the payment together with the sale ("sold, paid by M-Pesa"). */

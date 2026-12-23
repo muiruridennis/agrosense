@@ -106,7 +106,10 @@ export function CreateItemDialog({ open, onOpenChange, farmId }: Props) {
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={onSubmit} className="flex flex-1 flex-col overflow-hidden">
+        <form
+          onSubmit={onSubmit}
+          className="flex flex-1 flex-col overflow-hidden"
+        >
           <div className={`${dialogBodyClass} space-y-6`}>
             <FormSection title="Identification" columns={3}>
               <FormField
@@ -183,14 +186,18 @@ export function CreateItemDialog({ open, onOpenChange, farmId }: Props) {
                     <Select
                       value={field.value ?? "__none__"}
                       onValueChange={(v) =>
-                        field.onChange(v === "__none__" ? null : (v as StockUnit))
+                        field.onChange(
+                          v === "__none__" ? null : (v as StockUnit),
+                        )
                       }
                     >
                       <SelectTrigger className={touchInputClass}>
                         <SelectValue placeholder="Same as tracking" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="__none__">Same as tracking</SelectItem>
+                        <SelectItem value="__none__">
+                          Same as tracking
+                        </SelectItem>
                         {Object.values(StockUnit).map((u) => (
                           <SelectItem key={u} value={u}>
                             {UNIT_LABEL[u]}

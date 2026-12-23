@@ -30,6 +30,10 @@ export const UNIT_LABEL: Record<StockUnit, string> = {
   [StockUnit.BOTTLE]: "Bottles",
   [StockUnit.VIAL]: "Vials",
   [StockUnit.PACKET]: "Packets",
+  [StockUnit.Piece]: "Pieces",
+  [StockUnit.BOX]: "Boxes",
+  [StockUnit.ROLL]: "Rolls",
+  [StockUnit.OTHER]: "Other",
 };
 
 export const UNIT_SHORT: Record<StockUnit, string> = {
@@ -41,6 +45,10 @@ export const UNIT_SHORT: Record<StockUnit, string> = {
   [StockUnit.BOTTLE]: "btl",
   [StockUnit.VIAL]: "vials",
   [StockUnit.PACKET]: "pkt",
+  [StockUnit.Piece]: "pcs",
+  [StockUnit.BOX]: "box",
+  [StockUnit.ROLL]: "roll",
+  [StockUnit.OTHER]: "other",
 };
 
 export const ADJUSTMENT_REASON_LABEL: Record<string, string> = {

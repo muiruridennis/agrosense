@@ -34,6 +34,7 @@ import {
   todayISO,
   UNIT_SHORT,
 } from "@/utils/inventory.utils";
+import type { Flock } from "@/types";
 import { CurrentStock, StockCategory } from "@/types/inventory";
 import {
   FormField,
@@ -61,7 +62,7 @@ export function RecordConsumptionDialog({
 }: Props) {
   const mutation = useRecordConsumption(farmId);
   const flocksQuery = useFarmFlocks(farmId, "active");
-  const flocks = flocksQuery.data ?? [];
+  const flocks: Flock[] = flocksQuery.data ?? [];
 
   const form = useForm<CreateStockConsumptionFormValues>({
     resolver: zodResolver(createStockConsumptionSchema),

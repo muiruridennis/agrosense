@@ -29,9 +29,17 @@ import {
   type FinanceState,
 } from "@/lib/inventory/insights";
 import type { CurrentStock, StockConsumption } from "@/types/inventory";
-import { formatDate, formatMoney, formatMoneyShort, formatQty } from "@/utils/inventory.utils";
+import {
+  formatDate,
+  formatMoney,
+  formatMoneyShort,
+  formatQty,
+} from "@/utils/inventory.utils";
 
-import { DEFAULT_PAGE_SIZE, TablePagination } from "../../components/table-pagination";
+import {
+  DEFAULT_PAGE_SIZE,
+  TablePagination,
+} from "../../components/table-pagination";
 import { VoidDialog } from "../../components/void-dialog";
 import { ConsumptionSourceBadge, MetadataBadge } from "./metadata-badge";
 import { MobileRow, TabEmpty, TabToolbar } from "./tab-toolbar";
@@ -54,7 +62,14 @@ const FINANCE_TONE: Record<FinanceState, "neutral" | "success" | "warning"> = {
   reversed: "neutral",
 };
 
-export function ConsumptionTable({ consumptions, item, farmId, loading, access, limit }: Props) {
+export function ConsumptionTable({
+  consumptions,
+  item,
+  farmId,
+  loading,
+  access,
+  limit,
+}: Props) {
   const [search, setSearch] = useState("");
   const [showVoided, setShowVoided] = useState(false);
   const [voidTarget, setVoidTarget] = useState<StockConsumption | null>(null);
@@ -64,7 +79,10 @@ export function ConsumptionTable({ consumptions, item, farmId, loading, access, 
   const { labels: flockLabels } = useFlockLabels(farmId);
   const voidMutation = useVoidConsumption(farmId);
 
-  const voidedCount = useMemo(() => consumptions.filter((c) => c.voidedAt).length, [consumptions]);
+  const voidedCount = useMemo(
+    () => consumptions.filter((c) => c.voidedAt).length,
+    [consumptions],
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -89,7 +107,10 @@ export function ConsumptionTable({ consumptions, item, farmId, loading, access, 
   useEffect(() => setPage(1), [search, showVoided, pageSize]);
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, pageCount);
-  const visible = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const visible = filtered.slice(
+    (safePage - 1) * pageSize,
+    safePage * pageSize,
+  );
   const truncated = consumptions.length >= limit;
 
   const actionsFor = (c: StockConsumption) => (
@@ -103,11 +124,17 @@ export function ConsumptionTable({ consumptions, item, farmId, loading, access, 
 
   return (
     <div className="space-y-4">
-      <TabToolbar search={search} onSearchChange={setSearch} searchPlaceholder="Search flock, reason or source…">
+      <TabToolbar
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Search flock, reason or source…"
+      >
         <p className="text-xs text-foreground-muted">
           Total used:{" "}
-          <span className="font-semibold text-foreground">{formatQty(totalUsed, item.unit)}</span> ·{" "}
-          {formatMoneyShort(totalCost)}
+          <span className="font-semibold text-foreground">
+            {formatQty(totalUsed, item.unit)}
+          </span>{" "}
+          · {formatMoneyShort(totalCost)}
         </p>
         {voidedCount > 0 && (
           <label className="flex items-center gap-1.5 text-xs text-foreground-muted">
@@ -124,7 +151,8 @@ export function ConsumptionTable({ consumptions, item, farmId, loading, access, 
 
       {truncated && (
         <p className="rounded-md bg-warning-bg px-3 py-2 text-xs text-warning">
-          Showing the latest {limit} records. Older usage isn&apos;t included in the totals above.
+          Showing the latest {limit} records. Older usage isn&apos;t included in
+          the totals above.
         </p>
       )}
 
@@ -162,30 +190,56 @@ export function ConsumptionTable({ consumptions, item, farmId, loading, access, 
                   {visible.map((c) => {
                     const fin = consumptionFinanceState(c);
                     return (
-                      <tr key={c.id} className={c.voidedAt ? "bg-background-subtle/60 text-foreground-subtle" : "hover:bg-table-hover"}>
-                        <td className="whitespace-nowrap px-3 py-2.5">{formatDate(c.consumptionDate)}</td>
-                        <td className={`whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums ${c.voidedAt ? "line-through" : ""}`}>
+                      <tr
+                        key={c.id}
+                        className={
+                          c.voidedAt
+                            ? "bg-background-subtle/60 text-foreground-subtle"
+                            : "hover:bg-table-hover"
+                        }
+                      >
+                        <td className="whitespace-nowrap px-3 py-2.5">
+                          {formatDate(c.consumptionDate)}
+                        </td>
+                        <td
+                          className={`whitespace-nowrap px-3 py-2.5 text-right font-medium tabular-nums ${c.voidedAt ? "line-through" : ""}`}
+                        >
                           {formatQty(c.quantity, item.unit)}
                         </td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">{formatMoney(c.totalCost)}</td>
+                        <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums">
+                          {formatMoney(c.totalCost)}
+                        </td>
                         <td className="px-3 py-2.5">
-                          {c.flockId ? (flockLabels.get(c.flockId) ?? "Flock") : <span className="text-foreground-subtle">—</span>}
+                          {c.flockId ? (
+                            (flockLabels.get(c.flockId) ?? "Flock")
+                          ) : (
+                            <span className="text-foreground-subtle">—</span>
+                          )}
                         </td>
                         <td className="px-3 py-2.5">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <ConsumptionSourceBadge source={c.sourceType} />
-                            {c.voidedAt && <MetadataBadge tone="danger" label="Voided" />}
+                            {c.voidedAt && (
+                              <MetadataBadge tone="danger" label="Voided" />
+                            )}
                           </div>
                           {c.consumptionReason && (
-                            <p className="mt-0.5 line-clamp-1 text-xs text-foreground-subtle">{c.consumptionReason}</p>
+                            <p className="mt-0.5 line-clamp-1 text-xs text-foreground-subtle">
+                              {c.consumptionReason}
+                            </p>
                           )}
                         </td>
                         <td className="px-3 py-2.5">
                           {fin !== "not-applicable" && (
-                            <MetadataBadge tone={FINANCE_TONE[fin]} label={FINANCE_STATE_LABEL[fin]} />
+                            <MetadataBadge
+                              tone={FINANCE_TONE[fin]}
+                              label={FINANCE_STATE_LABEL[fin]}
+                            />
                           )}
                         </td>
-                        <td className="px-3 py-2.5 text-right">{!c.voidedAt && actionsFor(c)}</td>
+                        <td className="px-3 py-2.5 text-right">
+                          {!c.voidedAt && actionsFor(c)}
+                        </td>
                       </tr>
                     );
                   })}
@@ -202,25 +256,38 @@ export function ConsumptionTable({ consumptions, item, farmId, loading, access, 
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <p className={`text-sm font-semibold tabular-nums ${c.voidedAt ? "line-through" : ""}`}>
+                        <p
+                          className={`text-sm font-semibold tabular-nums ${c.voidedAt ? "line-through" : ""}`}
+                        >
                           {formatQty(c.quantity, item.unit)}
                         </p>
                         <ConsumptionSourceBadge source={c.sourceType} />
-                        {c.voidedAt && <MetadataBadge tone="danger" label="Voided" />}
+                        {c.voidedAt && (
+                          <MetadataBadge tone="danger" label="Voided" />
+                        )}
                       </div>
                       <p className="mt-1 truncate text-xs text-foreground-muted">
-                        {c.flockId ? (flockLabels.get(c.flockId) ?? "Flock") : "No flock"}
+                        {c.flockId
+                          ? (flockLabels.get(c.flockId) ?? "Flock")
+                          : "No flock"}
                         {c.consumptionReason ? ` · ${c.consumptionReason}` : ""}
                       </p>
-                      <p className="mt-0.5 text-xs text-foreground-subtle">{formatDate(c.consumptionDate)}</p>
+                      <p className="mt-0.5 text-xs text-foreground-subtle">
+                        {formatDate(c.consumptionDate)}
+                      </p>
                       {fin !== "not-applicable" && (
                         <div className="mt-1.5">
-                          <MetadataBadge tone={FINANCE_TONE[fin]} label={FINANCE_STATE_LABEL[fin]} />
+                          <MetadataBadge
+                            tone={FINANCE_TONE[fin]}
+                            label={FINANCE_STATE_LABEL[fin]}
+                          />
                         </div>
                       )}
                     </div>
                     <div className="text-right">
-                      <p className="text-sm tabular-nums text-foreground-muted">{formatMoney(c.totalCost)}</p>
+                      <p className="text-sm tabular-nums text-foreground-muted">
+                        {formatMoney(c.totalCost)}
+                      </p>
                       {!c.voidedAt && actionsFor(c)}
                     </div>
                   </div>
@@ -280,7 +347,12 @@ function RowActions({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className="size-8" aria-label="Usage actions">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-8"
+          aria-label="Usage actions"
+        >
           <MoreHorizontal className="size-4" />
         </Button>
       </DropdownMenuTrigger>
@@ -293,7 +365,10 @@ function RowActions({
             </Link>
           </DropdownMenuItem>
         ) : (
-          <DropdownMenuItem onSelect={onVoid} className="text-danger focus:text-danger">
+          <DropdownMenuItem
+            onSelect={onVoid}
+            className="text-danger focus:text-danger"
+          >
             <XCircle className="mr-2 size-4" />
             Void usage
           </DropdownMenuItem>

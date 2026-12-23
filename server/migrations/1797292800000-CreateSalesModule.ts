@@ -226,7 +226,7 @@ export class CreateSalesModule1797292800000 implements MigrationInterface {
         "saleId" uuid NOT NULL,
         "position" integer NOT NULL,
         "description" character varying(150) NOT NULL,
-        "eggGradeId" uuid,
+        "stockItemId" uuid,
         "quantity" numeric(14,3) NOT NULL,
         "unit" "sale_line_unit_enum" NOT NULL,
         "unitPrice" numeric(14,4) NOT NULL,

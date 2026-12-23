@@ -1,5 +1,9 @@
 // lib/inventory/list.ts — filtering and ordering for the stock list (pure).
-import { StockStatus, type CurrentStock, type StockCategory } from "@/types/inventory";
+import {
+  StockStatus,
+  type CurrentStock,
+  type StockCategory,
+} from "@/types/inventory";
 
 export type StatusFilter = "all" | "attention" | StockStatus;
 export type SortKey = "status" | "name" | "supply" | "value";
@@ -33,18 +37,23 @@ export function filterBySearchAndStatus(
 ): CurrentStock[] {
   const q = search.trim().toLowerCase();
   return items.filter(
-    (i) => (!q || i.itemName.toLowerCase().includes(q)) && matchesStatus(i, status),
+    (i) =>
+      (!q || i.itemName.toLowerCase().includes(q)) && matchesStatus(i, status),
   );
 }
 
-export function countByCategory(items: CurrentStock[]): Map<StockCategory, number> {
+export function countByCategory(
+  items: CurrentStock[],
+): Map<StockCategory, number> {
   const counts = new Map<StockCategory, number>();
-  for (const i of items) counts.set(i.category, (counts.get(i.category) ?? 0) + 1);
+  for (const i of items)
+    counts.set(i.category, (counts.get(i.category) ?? 0) + 1);
   return counts;
 }
 
 export function sortItems(items: CurrentStock[], key: SortKey): CurrentStock[] {
-  const byName = (a: CurrentStock, b: CurrentStock) => a.itemName.localeCompare(b.itemName);
+  const byName = (a: CurrentStock, b: CurrentStock) =>
+    a.itemName.localeCompare(b.itemName);
   const copy = [...items];
   switch (key) {
     case "name":

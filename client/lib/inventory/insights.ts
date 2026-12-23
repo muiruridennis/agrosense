@@ -15,6 +15,7 @@ import {
   type StockConsumption,
   type StockLot,
   type StockPurchase,
+  type PendingStockItem,
   type StockStatusSummary,
 } from "@/types/inventory";
 
@@ -52,15 +53,20 @@ type ReorderInput = Pick<
  * 7-day one), falling back to the 7-day figure. Returns null when there is no
  * usage history or nothing is needed.
  *
- * It does NOT subtract stock that pending (unapproved) flock records will
- * still deduct — that figure isn't available to the client yet.
+ * `committed` is stock that submitted flock records will deduct once approved
+ * (it is still "on hand" until then). It is taken off what's available, so
+ * the suggestion isn't too small by exactly what's already spoken for.
  */
-export function suggestReorder(item: ReorderInput): ReorderSuggestion | null {
+export function suggestReorder(
+  item: ReorderInput,
+  committed = 0,
+): ReorderSuggestion | null {
   const daily = item.avgDailyConsumption30Days ?? item.avgDailyConsumption;
   if (daily === null || daily === undefined || daily <= EPS) return null;
   if (item.optimalStockDays <= 0) return null;
 
-  const need = daily * item.optimalStockDays - item.quantityOnHand;
+  const available = Math.max(0, item.quantityOnHand - Math.max(0, committed));
+  const need = daily * item.optimalStockDays - available;
   if (need <= EPS) return null;
 
   const perPack = item.purchaseUnit ? item.unitsPerPurchaseUnit : 1;
@@ -71,7 +77,7 @@ export function suggestReorder(item: ReorderInput): ReorderSuggestion | null {
     purchaseQuantity: packs ?? baseQuantity,
     baseQuantity,
     roundedToPurchaseUnits: packs !== null,
-    daysCovered: (item.quantityOnHand + baseQuantity) / daily,
+    daysCovered: (available + baseQuantity) / daily,
   };
 }
 
@@ -115,11 +121,16 @@ const fmtQty = (n: number) =>
  *  - the server's alerts attach to their item so they can still be
  *    acknowledged or resolved.
  * Inactive items and resolved alerts are ignored.
+ *
+ * `pending` (stock that submitted flock records will deduct on approval) adds
+ * the most actionable reason of all: when that is MORE than is in stock,
+ * approving those records will be refused until stock is recorded.
  */
 export function buildAttention(
   items: CurrentStock[],
   alerts: StockAlert[],
   summary: StockStatusSummary | undefined,
+  pending?: ReadonlyMap<string, PendingStockItem>,
 ): AttentionRow[] {
   const byId = new Map<string, AttentionRow>();
   const names = new Map(items.map((i) => [i.itemId, i]));
@@ -168,6 +179,20 @@ export function buildAttention(
     }
   }
 
+  for (const item of items) {
+    if (!item.isActive) continue;
+    const awaiting = pending?.get(item.itemId)?.submitted;
+    if (awaiting && awaiting.quantity > item.quantityOnHand + EPS) {
+      const r = row(item.itemId, item.itemName, item.unit);
+      r.reasons.push({
+        kind: "stock",
+        tone: "danger",
+        text: `Records awaiting approval need ${fmtQty(awaiting.quantity)} ${item.unit}, but only ${fmtQty(item.quantityOnHand)} ${item.unit} is in stock — approving them will be refused`,
+      });
+      r.needsPurchase = true;
+    }
+  }
+
   for (const lot of summary?.itemsNearingExpiry ?? []) {
     const info = names.get(lot.itemId);
     if (info && !info.isActive) continue;
@@ -188,7 +213,11 @@ export function buildAttention(
 
   for (const alert of alerts) {
     if (alert.alertStatus === StockAlertStatus.RESOLVED) continue;
-    const r = row(alert.itemId, alert.itemName, names.get(alert.itemId)?.unit ?? "");
+    const r = row(
+      alert.itemId,
+      alert.itemName,
+      names.get(alert.itemId)?.unit ?? "",
+    );
     r.alerts.push(alert);
   }
 
@@ -336,7 +365,8 @@ export function lotView(lot: StockLot, today: string): LotView {
         ? daysBetween(today, lot.expiryDate.slice(0, 10))
         : null;
 
-  if (lot.quantityRemaining <= EPS) return { state: "depleted", daysUntilExpiry: days };
+  if (lot.quantityRemaining <= EPS)
+    return { state: "depleted", daysUntilExpiry: days };
   const expired = lot.isExpired ?? (days !== null && days < 0);
   if (expired) return { state: "expired", daysUntilExpiry: days };
   if (days !== null && days <= EXPIRING_WITHIN_DAYS)
@@ -349,7 +379,10 @@ export function lotView(lot: StockLot, today: string): LotView {
  * oldest received (the same rule the API allocates by). Depleted and expired
  * lots sort after usable ones.
  */
-export function sortLotsByUseOrder(lots: StockLot[], today: string): StockLot[] {
+export function sortLotsByUseOrder(
+  lots: StockLot[],
+  today: string,
+): StockLot[] {
   const rank = (l: StockLot) => {
     const s = lotView(l, today).state;
     return s === "depleted" ? 2 : s === "expired" ? 1 : 0;
@@ -360,6 +393,10 @@ export function sortLotsByUseOrder(lots: StockLot[], today: string): StockLot[] 
     const ea = a.expiryDate ?? "9999-12-31";
     const eb = b.expiryDate ?? "9999-12-31";
     if (ea !== eb) return ea < eb ? -1 : 1;
-    return a.receivedDate < b.receivedDate ? -1 : a.receivedDate > b.receivedDate ? 1 : 0;
+    return a.receivedDate < b.receivedDate
+      ? -1
+      : a.receivedDate > b.receivedDate
+        ? 1
+        : 0;
   });
 }

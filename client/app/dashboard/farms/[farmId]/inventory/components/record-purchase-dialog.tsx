@@ -34,6 +34,15 @@ import {
 } from "@/utils/inventory.utils";
 import { CurrentStock } from "@/types/inventory";
 import {
+  PAYMENT_METHODS,
+  PAYMENT_METHOD_LABEL,
+  PAYMENT_STATUS_LABEL,
+  purchasePaymentFields,
+  purchaseTotal,
+  type PaymentStatus,
+} from "@/lib/inventory/purchase-payment";
+import { cn } from "@/lib/utils";
+import {
   FormField,
   FormSection,
   dialogBodyClass,
@@ -83,6 +92,14 @@ export function RecordPurchaseDialog({
       qcMoisture: "",
       qcNotes: "",
       qcPassed: undefined,
+      // Not paid yet is the safe default: forgetting to say "paid" leaves a
+      // visible unpaid payable, whereas a wrong "paid" would hide a debt.
+      paymentStatus: "unpaid",
+      paymentMethod: undefined,
+      paymentAmount: undefined,
+      paymentReference: "",
+      paidDate: "",
+      dueDate: "",
     },
   });
 
@@ -91,6 +108,8 @@ export function RecordPurchaseDialog({
   const itemId = watch("itemId");
   const quantity = watch("quantity");
   const costPerUnit = watch("costPerUnit");
+  const paymentStatus = watch("paymentStatus");
+  const purchaseDate = watch("purchaseDate");
 
   const selectedItem = useMemo(
     () => items.find((i) => i.itemId === itemId),
@@ -125,6 +144,7 @@ export function RecordPurchaseDialog({
         deliveryDate: values.deliveryDate || undefined,
         invoiceNumber: values.invoiceNumber || undefined,
         notes: values.notes || undefined,
+        ...purchasePaymentFields(values),
         qualityCheck:
           values.qcAppearance ||
           values.qcSmell ||
@@ -298,6 +318,148 @@ export function RecordPurchaseDialog({
                   {...register("expiryDate")}
                 />
               </FormField>
+            </FormSection>
+
+            <FormSection title="Payment" columns={3}>
+              <div className="sm:col-span-2 lg:col-span-3">
+                <div
+                  role="radiogroup"
+                  aria-label="Payment"
+                  className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5"
+                >
+                  {(["unpaid", "part", "paid"] as PaymentStatus[]).map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      role="radio"
+                      aria-checked={paymentStatus === s}
+                      onClick={() =>
+                        setValue("paymentStatus", s, { shouldValidate: true })
+                      }
+                      className={cn(
+                        "rounded-md px-3.5 py-2 text-xs font-medium transition-colors",
+                        paymentStatus === s
+                          ? "bg-card text-foreground shadow-sm"
+                          : "text-foreground-subtle hover:text-foreground",
+                      )}
+                    >
+                      {PAYMENT_STATUS_LABEL[s]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {paymentStatus !== "unpaid" && (
+                <>
+                  <FormField
+                    label="Paid with"
+                    error={formState.errors.paymentMethod?.message}
+                  >
+                    <Controller
+                      control={control}
+                      name="paymentMethod"
+                      render={({ field }) => (
+                        <Select
+                          value={field.value ?? ""}
+                          onValueChange={field.onChange}
+                        >
+                          <SelectTrigger className={touchInputClass}>
+                            <SelectValue placeholder="Choose…" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {PAYMENT_METHODS.map((m) => (
+                              <SelectItem key={m} value={m}>
+                                {PAYMENT_METHOD_LABEL[m]}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      )}
+                    />
+                  </FormField>
+
+                  {paymentStatus === "part" ? (
+                    <FormField
+                      label="Amount paid (KES)"
+                      error={formState.errors.paymentAmount?.message}
+                    >
+                      <Controller
+                        control={control}
+                        name="paymentAmount"
+                        render={({ field }) => (
+                          <Input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            className={touchInputClass}
+                            value={field.value ?? ""}
+                            onChange={(e) =>
+                              field.onChange(
+                                e.target.value === ""
+                                  ? undefined
+                                  : Number(e.target.value),
+                              )
+                            }
+                          />
+                        )}
+                      />
+                    </FormField>
+                  ) : (
+                    <FormField label="Amount paid">
+                      <div
+                        className={`${touchInputClass} flex items-center rounded-md border border-input bg-background-subtle px-3 text-sm font-medium`}
+                      >
+                        {formatMoney(purchaseTotal({ quantity, costPerUnit }))}
+                      </div>
+                    </FormField>
+                  )}
+
+                  <FormField
+                    label="Paid on"
+                    error={formState.errors.paidDate?.message}
+                  >
+                    <Input
+                      type="date"
+                      min={purchaseDate}
+                      max={todayISO()}
+                      className={touchInputClass}
+                      {...register("paidDate")}
+                    />
+                  </FormField>
+
+                  <FormField label="Reference (optional)" span="2">
+                    <Input
+                      {...register("paymentReference")}
+                      placeholder="M-Pesa code, cheque number…"
+                      maxLength={100}
+                      className={touchInputClass}
+                    />
+                  </FormField>
+                </>
+              )}
+
+              {paymentStatus !== "paid" && (
+                <FormField
+                  label={
+                    paymentStatus === "part"
+                      ? "Balance due by (optional)"
+                      : "Pay by (optional)"
+                  }
+                  error={formState.errors.dueDate?.message}
+                >
+                  <Input
+                    type="date"
+                    min={purchaseDate}
+                    className={touchInputClass}
+                    {...register("dueDate")}
+                  />
+                </FormField>
+              )}
+
+              <p className="text-xs text-foreground-subtle sm:col-span-2 lg:col-span-3">
+                Finance records this against what you owe the supplier. Anything
+                paid later is recorded in Finance.
+              </p>
             </FormSection>
 
             <FormSection title="Quality check (optional)" columns={3}>

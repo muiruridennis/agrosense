@@ -42,6 +42,10 @@ const UNIT_MAP: Record<StockUnit, FinanceUnit> = {
   [StockUnit.BOTTLE]: FinanceUnit.UNIT,
   [StockUnit.VIAL]: FinanceUnit.UNIT,
   [StockUnit.PACKET]: FinanceUnit.UNIT,
+  [StockUnit.Piece]: FinanceUnit.UNIT,
+  [StockUnit.BOX]: FinanceUnit.UNIT,
+  [StockUnit.ROLL]: FinanceUnit.UNIT,
+  [StockUnit.OTHER]: FinanceUnit.UNIT,
 };
 
 /**

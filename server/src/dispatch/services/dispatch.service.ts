@@ -2,778 +2,676 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
-
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, EntityManager, In } from 'typeorm';
 
 import { Dispatch } from '../entities/dispatch.entity';
 import { DispatchLine } from '../entities/dispatch-line.entity';
-
 import {
   DispatchAuditAction,
+  DispatchAuthorizationReason,
   DispatchPurpose,
+  DispatchReceiptStatus,
   DispatchStatus,
 } from '../enums/dispatch.enums';
-
-import {
+import { SalesGateway } from '../integrations/sales.gateway';
+import type { SaleForDispatch } from '../integrations/sales.gateway';
+import { StockGateway } from '../integrations/stock.gateway';
+import type {
   CancelDispatchInput,
   CreateDispatchInput,
+  CreateDispatchLineInput,
+  DispatchFilters,
+  ReceiptInput,
+  StockCheckLine,
   UpdateDispatchInput,
+  VoidDispatchInput,
 } from '../interfaces/dispatch.types';
-
-import { DispatchNumberService } from './dispatch-number.service';
+import { decideAuthorization } from '../utils/dispatch-authorization';
+import type { AuthorizationDecision } from '../utils/dispatch-authorization';
+import { round3, sameQuantity, toStockQuantity } from '../utils/dispatch-units';
+import { checkedDate, clean, isUniqueViolation, isUuid, todayISO } from '../utils/dispatch.utils';
 import { DispatchAuditService } from './dispatch-audit.service';
-import { InjectRepository } from '@nestjs/typeorm';
+import { DispatchFulfilmentService } from './dispatch-fulfilment.service';
+import { DispatchNumberService } from './dispatch-number.service';
 
+export type DispatchView = Dispatch & { stockCheck?: StockCheckLine[] };
+
+interface ResolvedLine {
+  position: number;
+  stockItemId: string;
+  saleLineId: string | null;
+  productNameSnapshot: string;
+  unitSnapshot: string;
+  quantity: number;
+  saleQuantity: number | null;
+  saleUnitSnapshot: string | null;
+  notes: string | null;
+}
+
+const MAX_LINES = 50;
+
+/**
+ * Goods leaving the farm.
+ *
+ *   DRAFT -> READY -> DISPATCHED -> (VOIDED)
+ *      \________\-> CANCELLED
+ *
+ * Rules enforced here:
+ *  - the client says WHAT and HOW MUCH; the server works out item names, units
+ *    and the physical quantity of a sale line (20 trays = 600 pieces), so none
+ *    of it can be misstated;
+ *  - a SALE dispatch delivers lines of one sale; every other purpose needs a
+ *    manager's authorization, and so does sending more than was sold;
+ *  - releasing goods issues the stock from Inventory in the SAME transaction.
+ *    If there is not enough, nothing is released. Inventory's per-item lock is
+ *    what stops two workers issuing the same stock;
+ *  - locks are always taken in this order: Sale row, Dispatch row, Inventory
+ *    stock rows (by item id). Nothing takes them the other way round;
+ *  - a released dispatch is reversed only by voiding it, which restores the
+ *    exact stock lots.
+ */
 @Injectable()
 export class DispatchService {
+  private readonly logger = new Logger(DispatchService.name);
+
   constructor(
     private readonly dataSource: DataSource,
-
-    private readonly dispatchNumberService: DispatchNumberService,
-
-    private readonly dispatchAuditService: DispatchAuditService,
-
-    @InjectRepository(Dispatch)
-    private readonly dispatchRepository: Repository<Dispatch>,
+    private readonly numbers: DispatchNumberService,
+    private readonly audit: DispatchAuditService,
+    private readonly fulfilment: DispatchFulfilmentService,
+    private readonly sales: SalesGateway,
+    private readonly stock: StockGateway,
   ) {}
 
-  // ---------------------------------------------------------------------------
-  // CREATE
-  // ---------------------------------------------------------------------------
+  // ───────────────────────────────────────────────────────────────────────────
+  // Create and edit a draft
+  // ───────────────────────────────────────────────────────────────────────────
 
-  /**
-   * Creates a dispatch in DRAFT status.
-   *
-   * Responsibilities:
-   * - Validate the incoming document.
-   * - Prevent duplicate requests using clientRequestId.
-   * - Generate a farm-specific dispatch number.
-   * - Create the dispatch and its lines.
-   * - Record the CREATED audit event.
-   *
-   * This method does NOT deduct or reserve inventory.
-   */
-  async createDraft(input: CreateDispatchInput): Promise<Dispatch> {
-    this.validateCreateInput(input);
+  async createDraft(input: CreateDispatchInput): Promise<DispatchView> {
+    const { farmId, actorId } = input;
+    if (input.clientRequestId) {
+      if (!isUuid(input.clientRequestId)) throw new BadRequestException('clientRequestId must be a UUID');
+      const existing = await this.dataSource.manager.findOne(Dispatch, {
+        where: { farmId, clientRequestId: input.clientRequestId },
+      });
+      if (existing) return this.getById(farmId, existing.id);
+    }
 
+    const dispatchDate = checkedDate(input.dispatchDate, 'dispatchDate');
+    const { sale, lines } = await this.resolve(farmId, input.purpose, input.saleId ?? null, input.lines);
+
+    let id: string;
     try {
-      return await this.dataSource.transaction(async (manager) => {
-        // Idempotency check.
-        if (input.clientRequestId) {
-          const existing = await manager.findOne(Dispatch, {
-            where: {
-              farmId: input.farmId,
-              clientRequestId: input.clientRequestId,
-            },
-            relations: { lines: true },
-          });
-
-          if (existing) {
-            return existing;
-          }
-        }
-
-        const dispatchNumber = await this.dispatchNumberService.generate(
-          manager,
-          input.farmId,
-        );
-
-        const dispatch = manager.create(Dispatch, {
-          farmId: input.farmId,
-
-          dispatchNumber,
-          dispatchDate: input.dispatchDate,
-
-          purpose: input.purpose,
-          status: DispatchStatus.DRAFT,
-
-          receiptStatus: null,
-
-          saleId: input.saleId ?? null,
-          buyerId: input.buyerId ?? null,
-
-          destinationFarmId: input.destinationFarmId ?? null,
-
-          recipientName: input.recipientName ?? null,
-          recipientPhone: input.recipientPhone ?? null,
-          destinationLocation: input.destinationLocation ?? null,
-
-          notes: input.notes ?? null,
-
-          preparedBy: input.actorId,
-
-          clientRequestId: input.clientRequestId ?? null,
-        });
-
-        const savedDispatch = await manager.save(Dispatch, dispatch);
-
-        const lines = input.lines.map((line, index) =>
-          manager.create(DispatchLine, {
-            dispatchId: savedDispatch.id,
-
-            position: index + 1,
-
-            stockItemId: line.stockItemId,
-            saleLineId: line.saleLineId ?? null,
-
-            productNameSnapshot: line.productNameSnapshot.trim(),
-            unitSnapshot: line.unitSnapshot.trim(),
-
-            quantity: Number(line.quantity),
-
-            saleQuantity:
-              line.saleQuantity == null ? null : Number(line.saleQuantity),
-            saleUnitSnapshot: line.saleUnitSnapshot?.trim() || null,
-
-            notes: line.notes?.trim() || null,
+      id = await this.dataSource.transaction(async (m) => {
+        const number = await this.numbers.generate(m, farmId);
+        const auth = await this.authorizationFor(m, farmId, input.purpose, sale, lines);
+        const d = await m.save(
+          Dispatch,
+          m.create(Dispatch, {
+            farmId,
+            dispatchNumber: number,
+            dispatchDate,
+            purpose: input.purpose,
+            status: DispatchStatus.DRAFT,
+            saleId: sale?.id ?? null,
+            saleReceiptNumber: sale?.receiptNumber ?? null,
+            recipientName: clean(input.recipientName) ?? sale?.buyerName ?? null,
+            recipientPhone: clean(input.recipientPhone) ?? sale?.buyerPhone ?? null,
+            destinationLocation: clean(input.destinationLocation),
+            notes: clean(input.notes),
+            preparedBy: actorId,
+            authorizationRequired: auth.required,
+            authorizationReason: auth.reason,
+            clientRequestId: input.clientRequestId ?? null,
           }),
         );
-
-        await manager.save(DispatchLine, lines);
-
-        await this.dispatchAuditService.record(manager, {
-          farmId: input.farmId,
-          dispatchId: savedDispatch.id,
-          actorId: input.actorId,
+        await m.save(DispatchLine, lines.map((l) => m.create(DispatchLine, { dispatchId: d.id, ...l })));
+        await this.audit.record(m, {
+          farmId,
+          dispatchId: d.id,
           action: DispatchAuditAction.CREATED,
-          metadata: {
-            dispatchNumber,
-            purpose: input.purpose,
-            lineCount: lines.length,
-          },
+          actorId,
+          metadata: { dispatchNumber: number, purpose: d.purpose, saleId: d.saleId, lineCount: lines.length },
         });
-
-        const result = await manager.findOne(Dispatch, {
-          where: {
-            id: savedDispatch.id,
-            farmId: input.farmId,
-          },
-          relations: { lines: true },
-        });
-
-        if (!result) {
-          throw new NotFoundException(
-            'Dispatch could not be retrieved after creation',
-          );
-        }
-
-        return result;
+        return d.id;
       });
-    } catch (error) {
-      // A concurrent request may have created the same idempotency key.
-      if (input.clientRequestId && this.isUniqueViolation(error)) {
-        const existing = await this.dispatchRepository.findOne({
-          where: {
-            farmId: input.farmId,
-            clientRequestId: input.clientRequestId,
-          },
-          relations: { lines: true },
+    } catch (err) {
+      if (isUniqueViolation(err) && input.clientRequestId) {
+        const raced = await this.dataSource.manager.findOne(Dispatch, {
+          where: { farmId, clientRequestId: input.clientRequestId },
         });
-
-        if (existing) {
-          return existing;
-        }
+        if (raced) return this.getById(farmId, raced.id);
       }
-
-      throw error;
+      throw err;
     }
+    return this.getById(farmId, id);
   }
 
-  // ---------------------------------------------------------------------------
-  // READ
-  // ---------------------------------------------------------------------------
-
-  /**
-   * Retrieves one dispatch scoped to its farm.
-   */
-  async getById(farmId: string, dispatchId: string): Promise<Dispatch> {
-    const dispatch = await this.dispatchRepository.findOne({
-      where: {
-        id: dispatchId,
-        farmId,
-      },
-      relations: { lines: true },
-    });
-
-    if (!dispatch) {
-      throw new NotFoundException('Dispatch not found');
-    }
-
-    return dispatch;
-  }
-
-  // ---------------------------------------------------------------------------
-  // UPDATE DRAFT
-  // ---------------------------------------------------------------------------
-
-  /**
-   * Updates a dispatch while it is still DRAFT.
-   *
-   * If input.lines is supplied, the existing draft lines
-   * are replaced with the supplied collection.
-   *
-   * Dispatched and cancelled documents cannot be edited.
-   */
   async updateDraft(
     farmId: string,
     dispatchId: string,
     actorId: string,
     input: UpdateDispatchInput,
-  ): Promise<Dispatch> {
-    return this.dataSource.transaction(async (manager) => {
-      const dispatch = await manager.findOne(Dispatch, {
-        where: {
-          id: dispatchId,
-          farmId,
-        },
-        relations: { lines: true },
-        lock: { mode: 'pessimistic_write' },
-      });
+  ): Promise<DispatchView> {
+    const has = (k: keyof UpdateDispatchInput) => Object.prototype.hasOwnProperty.call(input, k) && input[k] !== undefined;
 
-      if (!dispatch) {
-        throw new NotFoundException('Dispatch not found');
+    await this.dataSource.transaction(async (m) => {
+      const d = await this.lockDispatch(m, farmId, dispatchId);
+      this.assertStatus(d, [DispatchStatus.DRAFT], 'Only a draft can be edited');
+      const before = this.snapshot(d);
+
+      const purpose = has('purpose') ? (input.purpose as DispatchPurpose) : d.purpose;
+      const saleId = has('saleId') ? (input.saleId ?? null) : d.saleId;
+      const structuralChange = purpose !== d.purpose || saleId !== d.saleId;
+      if (structuralChange && !has('lines')) {
+        throw new BadRequestException('Send the lines again when the purpose or the sale changes');
       }
 
-      if (dispatch.status !== DispatchStatus.DRAFT) {
-        throw new ConflictException('Only draft dispatches can be edited');
-      }
+      if (has('dispatchDate')) d.dispatchDate = checkedDate(input.dispatchDate as string, 'dispatchDate');
+      if (has('recipientName')) d.recipientName = clean(input.recipientName);
+      if (has('recipientPhone')) d.recipientPhone = clean(input.recipientPhone);
+      if (has('destinationLocation')) d.destinationLocation = clean(input.destinationLocation);
+      if (has('notes')) d.notes = clean(input.notes);
+      d.purpose = purpose;
 
-      const before = this.buildAuditSnapshot(dispatch);
-
-      // Apply supplied fields only.
-      if (input.dispatchDate !== undefined) {
-        this.validateDispatchDate(input.dispatchDate);
-        dispatch.dispatchDate = input.dispatchDate;
-      }
-
-      if (input.purpose !== undefined) {
-        if (!Object.values(DispatchPurpose).includes(input.purpose)) {
-          throw new BadRequestException('Invalid dispatch purpose');
+      let sale: SaleForDispatch | null = null;
+      let lines: ResolvedLine[];
+      if (has('lines')) {
+        const r = await this.resolve(farmId, purpose, saleId, input.lines as CreateDispatchLineInput[]);
+        sale = r.sale;
+        lines = r.lines;
+        await m.delete(DispatchLine, { dispatchId });
+        await m.save(DispatchLine, lines.map((l) => m.create(DispatchLine, { dispatchId, ...l })));
+        d.saleId = sale?.id ?? null;
+        d.saleReceiptNumber = sale?.receiptNumber ?? null;
+        // The buyer is only a default: a recipient someone already typed stays.
+        if (sale) {
+          d.recipientName = clean(d.recipientName) ?? sale.buyerName;
+          d.recipientPhone = clean(d.recipientPhone) ?? sale.buyerPhone;
         }
-        dispatch.purpose = input.purpose;
+      } else {
+        sale = d.saleId ? await this.sales.getSale(farmId, d.saleId) : null;
+        lines = await m.find(DispatchLine, { where: { dispatchId }, order: { position: 'ASC' } });
       }
 
-      if (input.saleId !== undefined) {
-        dispatch.saleId = input.saleId;
-      }
+      const auth = await this.authorizationFor(m, farmId, d.purpose, sale, lines);
+      d.authorizationRequired = auth.required;
+      d.authorizationReason = auth.reason;
+      await m.save(d);
 
-      if (input.buyerId !== undefined) {
-        dispatch.buyerId = input.buyerId;
-      }
-
-      if (input.destinationFarmId !== undefined) {
-        dispatch.destinationFarmId = input.destinationFarmId;
-      }
-
-      if (input.recipientName !== undefined) {
-        dispatch.recipientName = input.recipientName;
-      }
-
-      if (input.recipientPhone !== undefined) {
-        dispatch.recipientPhone = input.recipientPhone;
-      }
-
-      if (input.destinationLocation !== undefined) {
-        dispatch.destinationLocation = input.destinationLocation;
-      }
-
-      if (input.notes !== undefined) {
-        dispatch.notes = input.notes;
-      }
-
-      const resultingLines = input.lines ?? dispatch.lines;
-
-      this.validateDispatchDocument({
-        purpose: dispatch.purpose,
-        saleId: dispatch.saleId,
-        destinationFarmId: dispatch.destinationFarmId,
-        destinationLocation: dispatch.destinationLocation,
-        lines: resultingLines,
+      const after = this.snapshot(d);
+      await this.audit.record(m, {
+        farmId,
+        dispatchId,
+        action: DispatchAuditAction.UPDATED,
+        actorId,
+        changes: { before, after, linesReplaced: has('lines') },
       });
+    });
+    return this.getById(farmId, dispatchId);
+  }
 
-      await manager.save(Dispatch, dispatch);
+  // ───────────────────────────────────────────────────────────────────────────
+  // Ready, authorize
+  // ───────────────────────────────────────────────────────────────────────────
 
-      if (input.lines !== undefined) {
-        // Replacing lines is safe only while the dispatch is DRAFT.
-        await manager.delete(DispatchLine, {
-          dispatchId: dispatch.id,
+  /** Checks the draft against the sale and stock items as they are now, then freezes it. */
+  async markReady(farmId: string, dispatchId: string, actorId: string): Promise<DispatchView> {
+    await this.dataSource.transaction(async (m) => {
+      const d = await this.lockDispatch(m, farmId, dispatchId);
+      this.assertStatus(d, [DispatchStatus.DRAFT], 'Only a draft can be marked ready');
+      if (!clean(d.recipientName)) {
+        throw new BadRequestException('Enter who is receiving the goods before marking this ready');
+      }
+      const stored = await m.find(DispatchLine, { where: { dispatchId }, order: { position: 'ASC' } });
+      const { sale, lines } = await this.resolve(farmId, d.purpose, d.saleId, stored.map((l) => this.asInput(l)));
+
+      await m.delete(DispatchLine, { dispatchId });
+      await m.save(DispatchLine, lines.map((l) => m.create(DispatchLine, { dispatchId, ...l })));
+
+      const auth = await this.authorizationFor(m, farmId, d.purpose, sale, lines);
+      d.authorizationRequired = auth.required;
+      d.authorizationReason = auth.reason;
+      d.status = DispatchStatus.READY;
+      d.readyAt = new Date();
+      await m.save(d);
+      await this.audit.record(m, {
+        farmId,
+        dispatchId,
+        action: DispatchAuditAction.MARKED_READY,
+        actorId,
+        metadata: { authorizationRequired: auth.required, authorizationReason: auth.reason },
+      });
+    });
+    return this.getById(farmId, dispatchId);
+  }
+
+  /** A manager approves a dispatch that needs it (non-sale purpose, or over-delivery). */
+  async authorize(farmId: string, dispatchId: string, actorId: string): Promise<DispatchView> {
+    await this.dataSource.transaction(async (m) => {
+      const d = await this.lockDispatch(m, farmId, dispatchId);
+      this.assertStatus(d, [DispatchStatus.READY], 'Only a ready dispatch can be authorized');
+      if (!d.authorizationRequired || d.authorizedAt) return; // nothing to do: safe to repeat
+      d.authorizedBy = actorId;
+      d.authorizedAt = new Date();
+      await m.save(d);
+      await this.audit.record(m, {
+        farmId,
+        dispatchId,
+        action: DispatchAuditAction.AUTHORIZED,
+        actorId,
+        metadata: { reason: d.authorizationReason },
+      });
+    });
+    return this.getById(farmId, dispatchId);
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Release: the goods leave and the stock is issued, together
+  // ───────────────────────────────────────────────────────────────────────────
+
+  async dispatch(farmId: string, dispatchId: string, actorId: string): Promise<DispatchView> {
+    const probe = await this.requireDispatch(this.dataSource.manager, farmId, dispatchId);
+    if (probe.status === DispatchStatus.DISPATCHED) return this.getById(farmId, dispatchId); // a retry
+    this.assertStatus(probe, [DispatchStatus.READY], 'Only a ready dispatch can be released');
+
+    const committed: { m: EntityManager | null } = { m: null };
+    try {
+      await this.dataSource.transaction(async (m) => {
+        committed.m = m;
+        // 1. Sale row first (serialises dispatches of the same sale and sale voids).
+        const sale = probe.saleId ? await this.sales.lockForDispatch(m, farmId, probe.saleId) : null;
+        // 2. Then this dispatch.
+        const d = await this.lockDispatch(m, farmId, dispatchId);
+        if (d.status === DispatchStatus.DISPATCHED) return; // another request got there first
+        this.assertStatus(d, [DispatchStatus.READY], 'Only a ready dispatch can be released');
+
+        const stored = await m.find(DispatchLine, { where: { dispatchId }, order: { position: 'ASC' } });
+        // The sale and the stock items are re-checked now, with the sale locked.
+        const { lines } = await this.resolve(farmId, d.purpose, d.saleId, stored.map((l) => this.asInput(l)), sale);
+        for (let i = 0; i < lines.length; i++) {
+          if (!sameQuantity(lines[i].quantity, stored[i].quantity)) {
+            throw new ConflictException(
+              'The sale or a stock item changed after this dispatch was prepared. Cancel it and prepare a new one.',
+            );
+          }
+        }
+
+        // Over-delivery is judged on the true total, now that the sale is locked.
+        const auth = await this.authorizationFor(m, farmId, d.purpose, sale, lines, dispatchId);
+        if (auth.required && !d.authorizedAt) {
+          throw new ConflictException(
+            auth.reason === DispatchAuthorizationReason.OVER_DELIVERY
+              ? 'This sends more than was sold, so a manager must authorize it first.'
+              : 'A manager must authorize this dispatch before it is released.',
+          );
+        }
+
+        // 3. Stock last: Inventory takes its per-item locks and either issues
+        //    everything or throws, which undoes everything above.
+        const now = new Date();
+        await this.stock.issue(m, {
+          farmId,
+          dispatchId,
+          dispatchNumber: d.dispatchNumber,
+          userId: actorId,
+          date: todayISO(now),
+          lines: lines.map((l) => ({ itemId: l.stockItemId, quantity: l.quantity })),
         });
 
-        const newLines = input.lines.map((line, index) =>
-          manager.create(DispatchLine, {
-            dispatchId: dispatch.id,
-            position: index + 1,
-            stockItemId: line.stockItemId,
-            saleLineId: line.saleLineId ?? null,
-            productNameSnapshot: line.productNameSnapshot.trim(),
-            unitSnapshot: line.unitSnapshot.trim(),
-            quantity: Number(line.quantity),
-            saleQuantity:
-              line.saleQuantity == null ? null : Number(line.saleQuantity),
-            saleUnitSnapshot: line.saleUnitSnapshot?.trim() || null,
-            notes: line.notes?.trim() || null,
-          }),
-        );
-
-        await manager.save(DispatchLine, newLines);
-      }
-
-      const updated = await manager.findOne(Dispatch, {
-        where: {
-          id: dispatch.id,
+        d.authorizationRequired = auth.required;
+        d.authorizationReason = auth.reason;
+        d.status = DispatchStatus.DISPATCHED;
+        d.dispatchedAt = now;
+        d.dispatchedBy = actorId;
+        d.receiptStatus = DispatchReceiptStatus.PENDING;
+        await m.save(d);
+        await this.audit.record(m, {
           farmId,
-        },
-        relations: { lines: true },
+          dispatchId,
+          action: DispatchAuditAction.DISPATCHED,
+          actorId,
+          metadata: {
+            lines: lines.map((l) => ({ stockItemId: l.stockItemId, name: l.productNameSnapshot, quantity: l.quantity, unit: l.unitSnapshot })),
+            authorizedBy: d.authorizedBy,
+          },
+        });
       });
-
-      if (!updated) {
-        throw new NotFoundException('Dispatch not found after update');
-      }
-
-      await this.dispatchAuditService.record(manager, {
-        farmId,
-        dispatchId,
-        actorId,
-        action: DispatchAuditAction.UPDATED,
-        changes: {
-          before,
-          after: this.buildAuditSnapshot(updated),
-        },
-      });
-
-      return updated;
-    });
+    } finally {
+      // Tell the rest of the system what Inventory did (stock changed, finance
+      // posting). If the transaction rolled back there is nothing queued.
+      if (committed.m) await this.flush(committed.m);
+    }
+    return this.getById(farmId, dispatchId);
   }
 
-  // ---------------------------------------------------------------------------
-  // MARK READY
-  // ---------------------------------------------------------------------------
+  // ───────────────────────────────────────────────────────────────────────────
+  // Cancel (before release) and void (after)
+  // ───────────────────────────────────────────────────────────────────────────
 
-  /**
-   * Moves a complete draft to READY.
-   *
-   * READY means the dispatch document is operationally complete.
-   * It does NOT mean stock has been reserved or deducted.
-   */
-  async markReady(
+  async cancel(input: CancelDispatchInput): Promise<DispatchView> {
+    const reason = this.requireReason(input.reason);
+    await this.dataSource.transaction(async (m) => {
+      const d = await this.lockDispatch(m, input.farmId, input.dispatchId);
+      this.assertStatus(d, [DispatchStatus.DRAFT, DispatchStatus.READY], 'Only a draft or ready dispatch can be cancelled. A released one is voided.');
+      d.status = DispatchStatus.CANCELLED;
+      d.cancelledAt = new Date();
+      d.cancelledBy = input.actorId;
+      d.cancellationReason = reason;
+      await m.save(d);
+      await this.audit.record(m, { farmId: input.farmId, dispatchId: d.id, action: DispatchAuditAction.CANCELLED, actorId: input.actorId, reason });
+    });
+    return this.getById(input.farmId, input.dispatchId);
+  }
+
+  /** Reverses a released dispatch: the stock goes back into the exact lots it came from. */
+  async void(input: VoidDispatchInput): Promise<DispatchView> {
+    const reason = this.requireReason(input.reason);
+    const probe = await this.requireDispatch(this.dataSource.manager, input.farmId, input.dispatchId);
+    this.assertStatus(probe, [DispatchStatus.DISPATCHED], 'Only a released dispatch can be voided');
+
+    const committed: { m: EntityManager | null } = { m: null };
+    try {
+      await this.dataSource.transaction(async (m) => {
+        committed.m = m;
+        if (probe.saleId) await this.sales.lockRow(m, input.farmId, probe.saleId);
+        const d = await this.lockDispatch(m, input.farmId, input.dispatchId);
+        this.assertStatus(d, [DispatchStatus.DISPATCHED], 'Only a released dispatch can be voided');
+        await this.stock.reverse(m, { farmId: input.farmId, dispatchId: d.id, userId: input.actorId, reason: `Dispatch ${d.dispatchNumber} voided: ${reason}` });
+        d.status = DispatchStatus.VOIDED;
+        d.voidedAt = new Date();
+        d.voidedBy = input.actorId;
+        d.voidReason = reason;
+        await m.save(d);
+        await this.audit.record(m, { farmId: input.farmId, dispatchId: d.id, action: DispatchAuditAction.VOIDED, actorId: input.actorId, reason });
+      });
+    } finally {
+      if (committed.m) await this.flush(committed.m);
+    }
+    return this.getById(input.farmId, input.dispatchId);
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Receipt
+  // ───────────────────────────────────────────────────────────────────────────
+
+  async confirmReceipt(farmId: string, dispatchId: string, actorId: string, input: ReceiptInput): Promise<DispatchView> {
+    const name = clean(input.receivedByName);
+    if (!name) throw new BadRequestException('Enter who received the goods');
+    await this.recordReceipt(farmId, dispatchId, actorId, DispatchReceiptStatus.RECEIVED, {
+      ...input,
+      receivedByName: name,
+    });
+    return this.getById(farmId, dispatchId);
+  }
+
+  async disputeReceipt(farmId: string, dispatchId: string, actorId: string, input: ReceiptInput): Promise<DispatchView> {
+    if (!clean(input.notes)) throw new BadRequestException('Say what is wrong with the delivery');
+    await this.recordReceipt(farmId, dispatchId, actorId, DispatchReceiptStatus.DISPUTED, input);
+    return this.getById(farmId, dispatchId);
+  }
+
+  private async recordReceipt(
     farmId: string,
     dispatchId: string,
     actorId: string,
-  ): Promise<Dispatch> {
-    return this.dataSource.transaction(async (manager) => {
-      const dispatch = await manager.findOne(Dispatch, {
-        where: {
-          id: dispatchId,
-          farmId,
-        },
-        relations: { lines: true },
-        lock: { mode: 'pessimistic_write' },
-      });
-
-      if (!dispatch) {
-        throw new NotFoundException('Dispatch not found');
-      }
-
-      if (dispatch.status !== DispatchStatus.DRAFT) {
-        throw new ConflictException(
-          'Only draft dispatches can be marked ready',
-        );
-      }
-
-      this.validateDispatchDocument({
-        purpose: dispatch.purpose,
-        saleId: dispatch.saleId,
-        destinationFarmId: dispatch.destinationFarmId,
-        destinationLocation: dispatch.destinationLocation,
-        lines: dispatch.lines,
-      });
-
-      if (!dispatch.recipientName?.trim()) {
-        throw new BadRequestException(
-          'A recipient name is required before marking the dispatch ready',
-        );
-      }
-
-      dispatch.status = DispatchStatus.READY;
-      dispatch.readyAt = new Date();
-
-      await manager.save(Dispatch, dispatch);
-
-      await this.dispatchAuditService.record(manager, {
+    status: DispatchReceiptStatus,
+    input: ReceiptInput,
+  ): Promise<void> {
+    await this.dataSource.transaction(async (m) => {
+      const d = await this.lockDispatch(m, farmId, dispatchId);
+      this.assertStatus(d, [DispatchStatus.DISPATCHED], 'Only a released dispatch can be received or disputed');
+      d.receiptStatus = status;
+      d.receivedAt = new Date();
+      d.receivedByName = clean(input.receivedByName) ?? d.receivedByName;
+      d.receivedByPhone = clean(input.receivedByPhone) ?? d.receivedByPhone;
+      d.receiptNotes = clean(input.notes);
+      await m.save(d);
+      await this.audit.record(m, {
         farmId,
         dispatchId,
+        action: status === DispatchReceiptStatus.RECEIVED ? DispatchAuditAction.RECEIPT_CONFIRMED : DispatchAuditAction.RECEIPT_DISPUTED,
         actorId,
-        action: DispatchAuditAction.MARKED_READY,
-        changes: {
-          status: {
-            from: DispatchStatus.DRAFT,
-            to: DispatchStatus.READY,
-          },
-        },
-      });
-
-      return manager.findOneOrFail(Dispatch, {
-        where: {
-          id: dispatchId,
-          farmId,
-        },
-        relations: { lines: true },
+        reason: clean(input.notes)?.slice(0, 300) ?? null,
       });
     });
   }
 
-  // ---------------------------------------------------------------------------
-  // AUTHORIZE
-  // ---------------------------------------------------------------------------
+  // ───────────────────────────────────────────────────────────────────────────
+  // Reads
+  // ───────────────────────────────────────────────────────────────────────────
 
-  /**
-   * Approves a READY dispatch for physical release.
-   *
-   * Authorization is a control checkpoint only. It does not reserve,
-   * issue, or otherwise mutate inventory. Physical release will be handled
-   * by a separate workflow integrated with Inventory.
-   */
-  async authorize(
-    farmId: string,
-    dispatchId: string,
-    actorId: string,
-  ): Promise<Dispatch> {
-    if (!actorId) {
-      throw new BadRequestException('Actor ID is required');
-    }
-
-    return this.dataSource.transaction(async (manager) => {
-      // Lock only the dispatch row. Do not join lines in a pessimistic-lock
-      // query: PostgreSQL can reject FOR UPDATE on the nullable side of a
-      // TypeORM-generated LEFT JOIN.
-      const dispatch = await manager.findOne(Dispatch, {
-        where: { id: dispatchId, farmId },
-        lock: { mode: 'pessimistic_write' },
-      });
-
-      if (!dispatch) {
-        throw new NotFoundException('Dispatch not found');
-      }
-
-      if (dispatch.status !== DispatchStatus.READY) {
-        throw new ConflictException(
-          'Only ready dispatches can be authorized',
-        );
-      }
-
-      const authorizedAt = new Date();
-      dispatch.status = DispatchStatus.AUTHORIZED;
-      dispatch.authorizedBy = actorId;
-      dispatch.authorizedAt = authorizedAt;
-
-      await manager.save(Dispatch, dispatch);
-
-      await this.dispatchAuditService.record(manager, {
-        farmId,
-        dispatchId,
-        actorId,
-        action: DispatchAuditAction.AUTHORIZED,
-        changes: {
-          status: {
-            from: DispatchStatus.READY,
-            to: DispatchStatus.AUTHORIZED,
-          },
-          authorizedBy: actorId,
-          authorizedAt: authorizedAt.toISOString(),
-        },
-      });
-
-      return manager.findOneOrFail(Dispatch, {
-        where: { id: dispatchId, farmId },
-        relations: { lines: true },
-      });
-    });
+  async getById(farmId: string, dispatchId: string): Promise<DispatchView> {
+    const d = await this.dataSource.manager.findOne(Dispatch, { where: { id: dispatchId, farmId } });
+    if (!d) throw new NotFoundException('Dispatch not found');
+    d.lines = await this.dataSource.manager.find(DispatchLine, { where: { dispatchId }, order: { position: 'ASC' } });
+    const view: DispatchView = d;
+    if (d.status === DispatchStatus.READY) view.stockCheck = await this.stockCheck(farmId, d.lines);
+    return view;
   }
 
-  // ---------------------------------------------------------------------------
-  // CANCEL
-  // ---------------------------------------------------------------------------
-
-  /**
-   * Cancels a dispatch before physical release.
-   *
-   * A DISPATCHED dispatch cannot be cancelled through this method.
-   * A dispatched correction/return needs a separate controlled workflow.
-   */
-  async cancel(input: CancelDispatchInput): Promise<Dispatch> {
-    const { farmId, dispatchId, actorId, reason } = input;
-
-    if (!reason?.trim()) {
-      throw new BadRequestException('A cancellation reason is required');
+  async list(farmId: string, f: DispatchFilters): Promise<{ items: Dispatch[]; total: number }> {
+    const qb = this.dataSource.getRepository(Dispatch).createQueryBuilder('d').where('d.farmId = :farmId', { farmId });
+    if (f.status) qb.andWhere('d.status = :status', { status: f.status });
+    if (f.purpose) qb.andWhere('d.purpose = :purpose', { purpose: f.purpose });
+    if (f.saleId) qb.andWhere('d.saleId = :saleId', { saleId: f.saleId });
+    if (f.from) qb.andWhere('d.dispatchDate >= :from', { from: f.from });
+    if (f.to) qb.andWhere('d.dispatchDate <= :to', { to: f.to });
+    if (f.search) {
+      const q = `%${f.search.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+      qb.andWhere('(d.dispatchNumber ILIKE :q OR d.recipientName ILIKE :q OR d.saleReceiptNumber ILIKE :q)', { q });
     }
-
-    return this.dataSource.transaction(async (manager) => {
-      const dispatch = await manager.findOne(Dispatch, {
-        where: {
-          id: dispatchId,
-          farmId,
-        },
-        relations: { lines: true },
-        lock: { mode: 'pessimistic_write' },
+    const [items, total] = await qb
+      .orderBy('d.dispatchDate', 'DESC')
+      .addOrderBy('d.createdAt', 'DESC')
+      .take(f.limit)
+      .skip(f.offset)
+      .getManyAndCount();
+    if (items.length > 0) {
+      const lines = await this.dataSource.manager.find(DispatchLine, {
+        where: { dispatchId: In(items.map((i) => i.id)) },
+        order: { position: 'ASC' },
       });
-
-      if (!dispatch) {
-        throw new NotFoundException('Dispatch not found');
-      }
-
-      if (
-        dispatch.status !== DispatchStatus.DRAFT &&
-        dispatch.status !== DispatchStatus.READY
-      ) {
-        throw new ConflictException(
-          'Only draft or ready dispatches can be cancelled',
-        );
-      }
-
-      const previousStatus = dispatch.status;
-      const cancellationReason = reason.trim();
-
-      dispatch.status = DispatchStatus.CANCELLED;
-      dispatch.cancelledAt = new Date();
-      dispatch.cancelledBy = actorId;
-      dispatch.cancellationReason = cancellationReason;
-
-      await manager.save(Dispatch, dispatch);
-
-      await this.dispatchAuditService.record(manager, {
-        farmId,
-        dispatchId,
-        actorId,
-        action: DispatchAuditAction.CANCELLED,
-        reason: cancellationReason,
-        changes: {
-          status: {
-            from: previousStatus,
-            to: DispatchStatus.CANCELLED,
-          },
-        },
-      });
-
-      return manager.findOneOrFail(Dispatch, {
-        where: {
-          id: dispatchId,
-          farmId,
-        },
-        relations: { lines: true },
-      });
-    });
+      for (const it of items) it.lines = lines.filter((l) => l.dispatchId === it.id);
+    }
+    return { items, total };
   }
 
-  // ---------------------------------------------------------------------------
-  // VALIDATION
-  // ---------------------------------------------------------------------------
-
-  private validateCreateInput(input: CreateDispatchInput): void {
-    if (!input.farmId) {
-      throw new BadRequestException('Farm ID is required');
-    }
-
-    if (!input.actorId) {
-      throw new BadRequestException('Actor ID is required');
-    }
-
-    this.validateDispatchDate(input.dispatchDate);
-
-    if (!Object.values(DispatchPurpose).includes(input.purpose)) {
-      throw new BadRequestException('Invalid dispatch purpose');
-    }
-
-    this.validateDispatchDocument({
-      purpose: input.purpose,
-      saleId: input.saleId ?? null,
-      destinationFarmId: input.destinationFarmId ?? null,
-      destinationLocation: input.destinationLocation ?? null,
-      lines: input.lines,
-    });
-
-    if (input.clientRequestId && !this.isUuid(input.clientRequestId)) {
-      throw new BadRequestException('clientRequestId must be a valid UUID');
-    }
-  }
-
-  /**
-   * Shared document validation.
-   *
-   * This checks document completeness, not the existence or
-   * availability of external Sales/Inventory records.
-   */
-  private validateDispatchDocument(input: {
-    purpose: DispatchPurpose;
-    saleId: string | null;
-    destinationFarmId: string | null;
-    destinationLocation: string | null;
-    lines: Array<{
-      stockItemId: string;
-      saleLineId?: string | null;
-      productNameSnapshot: string;
-      unitSnapshot: string;
-      quantity: number | string;
-      saleQuantity?: number | string | null;
-      saleUnitSnapshot?: string | null;
-    }>;
-  }): void {
-    if (!input.lines?.length) {
-      throw new BadRequestException(
-        'A dispatch must contain at least one line',
-      );
-    }
-
-    if (input.purpose === DispatchPurpose.SALE && !input.saleId) {
-      throw new BadRequestException(
-        'A sale reference is required for a sale dispatch',
-      );
-    }
-
-    if (
-      input.purpose === DispatchPurpose.TRANSFER &&
-      !input.destinationFarmId &&
-      !input.destinationLocation
-    ) {
-      throw new BadRequestException(
-        'A destination farm or location is required for a transfer',
-      );
-    }
-
-    for (const line of input.lines) {
-      if (!line.stockItemId) {
-        throw new BadRequestException(
-          'Every dispatch line must reference a stock item',
-        );
-      }
-
-      if (!line.productNameSnapshot?.trim()) {
-        throw new BadRequestException(
-          'Every dispatch line must have a product name',
-        );
-      }
-
-      if (!line.unitSnapshot?.trim()) {
-        throw new BadRequestException('Every dispatch line must have a unit');
-      }
-
-      const quantity = Number(line.quantity);
-
-      if (!Number.isFinite(quantity) || quantity <= 0) {
-        throw new BadRequestException(
-          'Dispatch quantities must be greater than zero',
-        );
-      }
-
-      if (line.saleQuantity != null) {
-        const saleQuantity = Number(line.saleQuantity);
-
-        if (!Number.isFinite(saleQuantity) || saleQuantity <= 0) {
-          throw new BadRequestException(
-            'Sale quantities must be greater than zero',
-          );
-        }
-
-        if (!line.saleUnitSnapshot?.trim()) {
-          throw new BadRequestException(
-            'A sale unit is required when a sale quantity is supplied',
-          );
-        }
-      } else if (line.saleUnitSnapshot?.trim()) {
-        throw new BadRequestException(
-          'A sale quantity is required when a sale unit is supplied',
-        );
-      }
-
-      if (line.saleLineId && !input.saleId) {
-        throw new BadRequestException(
-          'A sale line reference requires a sale reference',
-        );
-      }
-    }
-  }
-
-  private validateDispatchDate(value: string): void {
-    if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-      throw new BadRequestException('Dispatch date must use YYYY-MM-DD format');
-    }
-
-    const date = new Date(`${value}T00:00:00.000Z`);
-
-    if (
-      Number.isNaN(date.getTime()) ||
-      date.toISOString().slice(0, 10) !== value
-    ) {
-      throw new BadRequestException('A valid dispatch date is required');
-    }
-  }
-
-  private isUuid(value: string): boolean {
-    return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-      value,
+  async history(farmId: string, dispatchId: string) {
+    await this.requireDispatch(this.dataSource.manager, farmId, dispatchId);
+    return this.dataSource.query(
+      `SELECT id, action, "actorId", reason, changes, metadata, "createdAt"
+         FROM dispatch_audit_logs WHERE "farmId" = $1 AND "dispatchId" = $2 ORDER BY "createdAt", id`,
+      [farmId, dispatchId],
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // AUDIT SNAPSHOT
-  // ---------------------------------------------------------------------------
+  // ───────────────────────────────────────────────────────────────────────────
+  // Internals
+  // ───────────────────────────────────────────────────────────────────────────
 
-  private buildAuditSnapshot(dispatch: Dispatch) {
+  /**
+   * Turns what the client asked for into saved lines, checking the sale and
+   * the stock items on the way. `lockedSale` is passed when the caller already
+   * holds the sale's lock.
+   */
+  private async resolve(
+    farmId: string,
+    purpose: DispatchPurpose,
+    saleId: string | null,
+    raw: CreateDispatchLineInput[],
+    lockedSale?: SaleForDispatch | null,
+  ): Promise<{ sale: SaleForDispatch | null; lines: ResolvedLine[] }> {
+    if (!Object.values(DispatchPurpose).includes(purpose)) {
+      throw new BadRequestException(`purpose must be one of: ${Object.values(DispatchPurpose).join(', ')}`);
+    }
+    if (purpose === DispatchPurpose.SALE) {
+      if (!saleId) throw new BadRequestException('A sale dispatch needs the sale it delivers');
+    } else if (saleId) {
+      throw new BadRequestException('Only a sale dispatch can point at a sale');
+    }
+    if (!Array.isArray(raw) || raw.length === 0) throw new BadRequestException('A dispatch needs at least one line');
+    if (raw.length > MAX_LINES) throw new BadRequestException(`A dispatch can have at most ${MAX_LINES} lines`);
+
+    const sale = saleId ? (lockedSale ?? (await this.sales.getSale(farmId, saleId))) : null;
+    if (sale && sale.status === 'voided') throw new ConflictException('This sale is voided, so goods cannot be dispatched for it');
+    const saleLines = new Map((sale?.lines ?? []).map((l) => [l.id, l]));
+    const items = new Map<string, NonNullable<Awaited<ReturnType<StockGateway['describeItem']>>>>();
+
+    const out: ResolvedLine[] = [];
+    for (let i = 0; i < raw.length; i++) {
+      const n = i + 1;
+      const r = raw[i];
+      let stockItemId = r.stockItemId ?? null;
+      let saleLine: SaleForDispatch['lines'][number] | null = null;
+
+      if (sale) {
+        if (!r.saleLineId) throw new BadRequestException(`Line ${n}: choose which sale line this delivers`);
+        saleLine = saleLines.get(r.saleLineId) ?? null;
+        if (!saleLine) throw new BadRequestException(`Line ${n}: that line is not part of this sale`);
+        if (saleLine.stockItemId) {
+          if (stockItemId && stockItemId !== saleLine.stockItemId) {
+            throw new BadRequestException(`Line ${n}: this sale line sells a different stock item`);
+          }
+          stockItemId = saleLine.stockItemId;
+        }
+        if (!(Number(r.saleQuantity) > 0)) {
+          throw new BadRequestException(`Line ${n}: enter how much of the sale line is being delivered`);
+        }
+      } else {
+        if (r.saleLineId || (r.saleQuantity !== undefined && r.saleQuantity !== null)) {
+          throw new BadRequestException(`Line ${n}: only a sale dispatch delivers sale lines`);
+        }
+        if (!(Number(r.quantity) > 0)) throw new BadRequestException(`Line ${n}: quantity must be greater than zero`);
+      }
+      if (!stockItemId) throw new BadRequestException(`Line ${n}: choose the stock item to take this from`);
+      if (!isUuid(stockItemId)) throw new BadRequestException(`Line ${n}: stockItemId is not valid`);
+
+      let item = items.get(stockItemId);
+      if (!item) {
+        const found = await this.stock.describeItem(farmId, stockItemId);
+        if (!found) throw new BadRequestException(`Line ${n}: that stock item does not exist in this farm`);
+        item = found;
+        items.set(stockItemId, found);
+      }
+      if (!item.isActive) throw new BadRequestException(`Line ${n}: ${item.name} is no longer active`);
+
+      let quantity: number;
+      if (saleLine) {
+        quantity = toStockQuantity(Number(r.saleQuantity), saleLine.unit, item.unit);
+        if (r.quantity !== undefined && r.quantity !== null && !sameQuantity(Number(r.quantity), quantity)) {
+          throw new BadRequestException(
+            `Line ${n}: ${r.saleQuantity} ${saleLine.unit} is ${quantity} ${item.unit}, not ${r.quantity}`,
+          );
+        }
+      } else {
+        quantity = round3(Number(r.quantity));
+      }
+      if (!(quantity > 0)) throw new BadRequestException(`Line ${n}: quantity must be greater than zero`);
+
+      out.push({
+        position: n,
+        stockItemId,
+        saleLineId: saleLine?.id ?? null,
+        productNameSnapshot: item.name.slice(0, 150),
+        unitSnapshot: item.unit,
+        quantity,
+        saleQuantity: saleLine ? round3(Number(r.saleQuantity)) : null,
+        saleUnitSnapshot: saleLine?.unit ?? null,
+        notes: clean(r.notes)?.slice(0, 300) ?? null,
+      });
+    }
+    return { sale, lines: out };
+  }
+
+  private async authorizationFor(
+    m: EntityManager,
+    farmId: string,
+    purpose: DispatchPurpose,
+    sale: SaleForDispatch | null,
+    lines: { saleLineId: string | null; saleQuantity: number | null }[],
+    excludeDispatchId?: string,
+  ): Promise<AuthorizationDecision> {
+    const already = sale ? await this.fulfilment.dispatchedByLine(m, farmId, sale.id, excludeDispatchId) : new Map<string, number>();
+    return decideAuthorization({
+      purpose,
+      lines,
+      sold: new Map((sale?.lines ?? []).map((l) => [l.id, l.quantity])),
+      alreadyDispatched: already,
+    });
+  }
+
+  private asInput(l: DispatchLine): CreateDispatchLineInput {
     return {
-      dispatchNumber: dispatch.dispatchNumber,
-      dispatchDate: dispatch.dispatchDate,
-      purpose: dispatch.purpose,
-      status: dispatch.status,
-
-      saleId: dispatch.saleId,
-      buyerId: dispatch.buyerId,
-
-      destinationFarmId: dispatch.destinationFarmId,
-
-      recipientName: dispatch.recipientName,
-      recipientPhone: dispatch.recipientPhone,
-      destinationLocation: dispatch.destinationLocation,
-
-      notes: dispatch.notes,
-
-      lines: (dispatch.lines ?? []).map((line) => ({
-        id: line.id,
-
-        stockItemId: line.stockItemId,
-        saleLineId: line.saleLineId,
-
-        productNameSnapshot: line.productNameSnapshot,
-
-        quantity: line.quantity,
-        unitSnapshot: line.unitSnapshot,
-
-        saleQuantity: line.saleQuantity,
-        saleUnitSnapshot: line.saleUnitSnapshot,
-
-        notes: line.notes,
-      })),
+      stockItemId: l.stockItemId,
+      saleLineId: l.saleLineId,
+      quantity: l.saleLineId ? null : l.quantity,
+      saleQuantity: l.saleQuantity,
+      notes: l.notes,
     };
   }
 
-  // ---------------------------------------------------------------------------
-  // DATABASE ERROR HANDLING
-  // ---------------------------------------------------------------------------
-
-  private isUniqueViolation(error: unknown): boolean {
-    if (typeof error !== 'object' || error === null) {
-      return false;
+  private async stockCheck(farmId: string, lines: DispatchLine[]): Promise<StockCheckLine[]> {
+    const requested = new Map<string, number>();
+    for (const l of lines) requested.set(l.stockItemId, (requested.get(l.stockItemId) ?? 0) + l.quantity);
+    const out: StockCheckLine[] = [];
+    for (const [id, qty] of requested) {
+      try {
+        const item = await this.stock.describeItem(farmId, id);
+        if (!item) continue;
+        out.push({ stockItemId: id, name: item.name, unit: item.unit, requested: round3(qty), available: item.onHand, sufficient: item.onHand + 0.0005 >= qty });
+      } catch (err) {
+        this.logger.warn(`Stock check unavailable for ${id}: ${String(err)}`);
+      }
     }
+    return out;
+  }
 
-    const candidate = error as {
-      code?: string;
-      driverError?: {
-        code?: string;
-      };
+  private async flush(m: EntityManager): Promise<void> {
+    try {
+      await this.stock.afterCommit(m);
+    } catch (err) {
+      // The dispatch is committed; Inventory's own replay sweep covers finance posting.
+      this.logger.error('Failed to publish inventory events after a dispatch', err instanceof Error ? err.stack : String(err));
+    }
+  }
+
+  private async lockDispatch(m: EntityManager, farmId: string, id: string): Promise<Dispatch> {
+    const d = await m.findOne(Dispatch, { where: { id, farmId }, lock: { mode: 'pessimistic_write' } });
+    if (!d) throw new NotFoundException('Dispatch not found');
+    return d;
+  }
+
+  private async requireDispatch(m: EntityManager, farmId: string, id: string): Promise<Dispatch> {
+    const d = await m.findOne(Dispatch, { where: { id, farmId } });
+    if (!d) throw new NotFoundException('Dispatch not found');
+    return d;
+  }
+
+  private assertStatus(d: Dispatch, allowed: DispatchStatus[], message: string): void {
+    if (!allowed.includes(d.status)) {
+      throw new ConflictException(`${message} (this one is ${d.status.toLowerCase()}).`);
+    }
+  }
+
+  private requireReason(reason: string): string {
+    const r = clean(reason);
+    if (!r || r.length < 3) throw new BadRequestException('Give a reason (at least 3 characters)');
+    return r.slice(0, 300);
+  }
+
+  private snapshot(d: Dispatch): Record<string, unknown> {
+    return {
+      dispatchDate: d.dispatchDate,
+      purpose: d.purpose,
+      saleId: d.saleId,
+      recipientName: d.recipientName,
+      recipientPhone: d.recipientPhone,
+      destinationLocation: d.destinationLocation,
+      notes: d.notes,
     };
-
-    return (
-      candidate.code === '23505' || candidate.driverError?.code === '23505'
-    );
   }
 }

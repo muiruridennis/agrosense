@@ -107,6 +107,7 @@ const CONSUMPTION_OWNER_LABEL: Record<StockConsumptionSource, string> = {
   [StockConsumptionSource.FLOCK_RECORD]: 'flock daily record',
   [StockConsumptionSource.HEALTH_EVENT]: 'health event',
   [StockConsumptionSource.VACCINATION]: 'vaccination record',
+  [StockConsumptionSource.DISPATCH]: 'dispatch record',
 };
 
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;

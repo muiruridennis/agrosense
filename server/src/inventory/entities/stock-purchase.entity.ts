@@ -109,7 +109,6 @@ export class StockPurchase extends BaseEntity {
   /** Credit terms: when the supplier expects payment. Null = no terms given. */
   @Column({ type: 'date', nullable: true })
   dueDate!: string | null;
-
   /** Paid at purchase time, KES. Null/0 = on credit (nothing paid yet). */
   @Column({
     type: 'numeric',

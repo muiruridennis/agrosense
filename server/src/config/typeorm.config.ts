@@ -25,7 +25,9 @@ export const typeOrmAsyncConfig: TypeOrmModuleAsyncOptions = {
         __dirname + '/../**/*.entity.ts',
         __dirname + '/../**/*.entity.js',
       ],
-      migrations: ['dist/src/migrations/*.js', 'src/migrations/*.ts'],
+      // Migrations are executed explicitly through the TypeORM CLI. Loading
+      // source and compiled migrations in the app can import the same class
+      // twice under Node's ESM/CJS interop.
       migrationsTableName: 'migrations',
       extra: {
         charset: 'utf8mb4_unicode_ci',

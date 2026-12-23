@@ -30,7 +30,12 @@ import type {
   SaleSettlementPort,
   SaleSettlementSummary,
 } from './ports/sale-settlement.port';
-import { deriveTerms, resolveLines } from './utils/sale-calc';
+import { SALE_FULFILMENT_PORT } from './ports/sale-fulfilment.port';
+import type { SaleFulfilmentPort } from './ports/sale-fulfilment.port';
+import { QTY_TOLERANCE, deriveTerms, resolveLines } from './utils/sale-calc';
+import type { ResolvedSaleLine } from './utils/sale-calc';
+import { computeFulfilment } from './utils/fulfilment.util';
+import type { SaleFulfilment } from './utils/fulfilment.util';
 import { allocateReceiptNumber } from './utils/receipt-number';
 import { paidSoFar } from './utils/settlement.util';
 import {
@@ -52,7 +57,27 @@ export type SaleView = Sale & {
   termsLocked: boolean;
   /** Money side from Finance. Null when Finance could not be reached. */
   settlement: SaleSettlementSummary | null;
+  /** Delivery progress from Dispatch (always "none" if Dispatch is not installed). Null if unavailable. */
+  fulfilment: SaleFulfilment | null;
 };
+
+/** What Dispatch needs to know about a sale. */
+export interface SaleForDispatch {
+  id: string;
+  status: SaleStatus;
+  receiptNumber: string | null;
+  buyerId: string | null;
+  buyerName: string | null;
+  buyerPhone: string | null;
+  lines: {
+    id: string;
+    position: number;
+    description: string;
+    quantity: number;
+    unit: string;
+    stockItemId: string | null;
+  }[];
+}
 
 export interface SaleFilters {
   from?: string;
@@ -65,11 +90,17 @@ export interface SaleFilters {
   offset: number;
 }
 
-export function parseSaleFilters(q: Record<string, string | undefined>): SaleFilters {
+export function parseSaleFilters(
+  q: Record<string, string | undefined>,
+): SaleFilters {
   return {
     from: q.from ? checkedDate(q.from, 'from') : undefined,
     to: q.to ? checkedDate(q.to, 'to') : undefined,
-    category: parseEnumParam<SaleCategory>(q.category, 'category', Object.values(SaleCategory)),
+    category: parseEnumParam<SaleCategory>(
+      q.category,
+      'category',
+      Object.values(SaleCategory),
+    ),
     buyerId: parseUuidParam(q.buyerId, 'buyerId'),
     search: q.search?.trim() || undefined,
     includeVoided: parseBoolParam(q.includeVoided),
@@ -108,6 +139,8 @@ export class SalesService {
     private readonly events: EventEmitter2,
     @Inject(SALE_SETTLEMENT_PORT)
     private readonly settlement: SaleSettlementPort,
+    @Inject(SALE_FULFILMENT_PORT)
+    private readonly fulfilment: SaleFulfilmentPort,
   ) {}
 
   private get db(): EntityManager {
@@ -118,7 +151,11 @@ export class SalesService {
   // Create
   // ───────────────────────────────────────────────────────────────────────────
 
-  async createSale(farmId: string, userId: string, dto: CreateSaleDto): Promise<SaleView> {
+  async createSale(
+    farmId: string,
+    userId: string,
+    dto: CreateSaleDto,
+  ): Promise<SaleView> {
     const replay = await this.findByClientRequest(farmId, dto.clientRequestId);
     if (replay) return this.getSale(farmId, replay.id);
 
@@ -138,7 +175,9 @@ export class SalesService {
     if (dto.payment) {
       const amount = round2(dto.payment.amount ?? total);
       if (!(amount > 0)) {
-        throw new BadRequestException('Payment amount must be greater than zero');
+        throw new BadRequestException(
+          'Payment amount must be greater than zero',
+        );
       }
       if (amount > total + 0.001) {
         throw new BadRequestException(
@@ -169,7 +208,8 @@ export class SalesService {
     try {
       saleId = await this.dataSource.transaction(async (tx) => {
         const receiptNumber =
-          dto.receiptNumber?.trim() || (await allocateReceiptNumber(tx, farmId));
+          dto.receiptNumber?.trim() ||
+          (await allocateReceiptNumber(tx, farmId));
         const sale = await tx.save(
           tx.create(Sale, {
             farmId,
@@ -190,7 +230,9 @@ export class SalesService {
           }),
         );
         await tx.save(
-          lines.map((l) => tx.create(SaleLine, { saleId: sale.id, ...l })),
+          lines.map(({ id: _ignored, ...l }) =>
+            tx.create(SaleLine, { saleId: sale.id, ...l }),
+          ),
         );
         await this.audit(tx, {
           farmId,
@@ -204,9 +246,14 @@ export class SalesService {
     } catch (err) {
       if (isUniqueViolation(err)) {
         // Two identical submits racing: the second one gets the first one's sale.
-        const raced = await this.findByClientRequest(farmId, dto.clientRequestId);
+        const raced = await this.findByClientRequest(
+          farmId,
+          dto.clientRequestId,
+        );
         if (raced) return this.getSale(farmId, raced.id);
-        throw new ConflictException('This receipt number is already used on this farm');
+        throw new ConflictException(
+          'This receipt number is already used on this farm',
+        );
       }
       throw err;
     }
@@ -234,14 +281,18 @@ export class SalesService {
       .createQueryBuilder('s')
       .leftJoin('s.buyer', 'b')
       .where('s.farmId = :farmId', { farmId });
-    if (!f.includeVoided) qb.andWhere('s.status = :st', { st: SaleStatus.CONFIRMED });
+    if (!f.includeVoided)
+      qb.andWhere('s.status = :st', { st: SaleStatus.CONFIRMED });
     if (f.from) qb.andWhere('s.saleDate >= :from', { from: f.from });
     if (f.to) qb.andWhere('s.saleDate <= :to', { to: f.to });
-    if (f.category) qb.andWhere('s.category = :category', { category: f.category });
+    if (f.category)
+      qb.andWhere('s.category = :category', { category: f.category });
     if (f.buyerId) qb.andWhere('s.buyerId = :buyerId', { buyerId: f.buyerId });
     if (f.search) {
       const escaped = f.search.replace(/[\\%_]/g, (c) => `\\${c}`);
-      qb.andWhere('(s.receiptNumber ILIKE :q OR b.name ILIKE :q)', { q: `%${escaped}%` });
+      qb.andWhere('(s.receiptNumber ILIKE :q OR b.name ILIKE :q)', {
+        q: `%${escaped}%`,
+      });
     }
     const [sales, total] = await qb
       .orderBy('s.saleDate', 'DESC')
@@ -267,7 +318,9 @@ export class SalesService {
       .map(([k]) => k);
     if (touched.length === 0) return this.getSale(farmId, id);
     if (dto.expectedTotal !== undefined && dto.lines === undefined) {
-      throw new BadRequestException('expectedTotal can only be sent together with lines');
+      throw new BadRequestException(
+        'expectedTotal can only be sent together with lines',
+      );
     }
 
     await this.dataSource.transaction(async (tx) => {
@@ -338,10 +391,7 @@ export class SalesService {
         throw new BadRequestException('dueDate cannot be before saleDate');
       }
 
-      if (newLines) {
-        await tx.delete(SaleLine, { saleId: id });
-        await tx.save(newLines.map((l) => tx.create(SaleLine, { saleId: id, ...l })));
-      }
+      if (newLines) await this.applyLines(tx, farmId, id, newLines);
 
       sale.revision += 1;
       sale.updatedBy = userId;
@@ -387,6 +437,15 @@ export class SalesService {
         );
       }
 
+      // Goods promised or delivered against this sale: those documents must be
+      // cancelled or voided first, so stock and the sale cannot disagree.
+      const open = await this.fulfilment.activeDispatches(farmId, id);
+      if (open.length > 0) {
+        throw new ConflictException(
+          `This sale has dispatches (${open.map((d) => `${d.number} ${d.status.toLowerCase()}`).join(', ')}). Cancel or void them first.`,
+        );
+      }
+
       const before = await this.snapshot(tx, sale);
       sale.status = SaleStatus.VOIDED;
       sale.voidedAt = new Date();
@@ -400,7 +459,11 @@ export class SalesService {
       await tx.update(
         SaleAcknowledgement,
         { saleId: id, status: AckStatus.PENDING },
-        { status: AckStatus.FAILED, failureReason: 'The sale was voided', codeHash: null },
+        {
+          status: AckStatus.FAILED,
+          failureReason: 'The sale was voided',
+          codeHash: null,
+        },
       );
 
       await this.audit(tx, {
@@ -447,14 +510,19 @@ export class SalesService {
     }
     const paidDate = checkedDate(dto.paidDate, 'paidDate');
     this.assertNotFuture(paidDate, 'Payment date');
-    const payment = await this.settlement.recordPayment(farmId, userId, saleId, {
-      amount: dto.amount,
-      paidDate,
-      method: dto.method,
-      reference: dto.reference?.trim() || undefined,
-      notes: dto.notes?.trim() || undefined,
-      clientRequestId: dto.clientRequestId,
-    });
+    const payment = await this.settlement.recordPayment(
+      farmId,
+      userId,
+      saleId,
+      {
+        amount: dto.amount,
+        paidDate,
+        method: dto.method,
+        reference: dto.reference?.trim() || undefined,
+        notes: dto.notes?.trim() || undefined,
+        clientRequestId: dto.clientRequestId,
+      },
+    );
     return { payment, sale: await this.getSale(farmId, saleId) };
   }
 
@@ -466,7 +534,13 @@ export class SalesService {
     reason: string,
   ): Promise<SaleView> {
     await this.assertSaleExists(farmId, saleId);
-    await this.settlement.voidPayment(farmId, userId, saleId, paymentId, reason.trim());
+    await this.settlement.voidPayment(
+      farmId,
+      userId,
+      saleId,
+      paymentId,
+      reason.trim(),
+    );
     return this.getSale(farmId, saleId);
   }
 
@@ -480,7 +554,11 @@ export class SalesService {
    * lock here, before the revenue entry lock, is what serialises payments
    * against voids. Refuses voided sales.
    */
-  async lockSaleForPayment(tx: EntityManager, farmId: string, saleId: string): Promise<Sale> {
+  async lockSaleForPayment(
+    tx: EntityManager,
+    farmId: string,
+    saleId: string,
+  ): Promise<Sale> {
     const sale = await this.lockSale(tx, farmId, saleId);
     if (sale.status === SaleStatus.VOIDED) {
       throw new ConflictException('This sale is voided and cannot be paid');
@@ -493,7 +571,10 @@ export class SalesService {
    * (never backwards) and drops the held "paid now" details, which Finance
    * has recorded by then.
    */
-  async acknowledgeFinancePosted(saleId: string, revision: number): Promise<void> {
+  async acknowledgeFinancePosted(
+    saleId: string,
+    revision: number,
+  ): Promise<void> {
     await this.db
       .createQueryBuilder()
       .update(Sale)
@@ -530,7 +611,11 @@ export class SalesService {
   // Internals
   // ───────────────────────────────────────────────────────────────────────────
 
-  private async lockSale(tx: EntityManager, farmId: string, id: string): Promise<Sale> {
+  private async lockSale(
+    tx: EntityManager,
+    farmId: string,
+    id: string,
+  ): Promise<Sale> {
     const sale = await tx.findOne(Sale, {
       where: { id, farmId },
       lock: { mode: 'pessimistic_write' },
@@ -545,12 +630,19 @@ export class SalesService {
     return sale;
   }
 
-  private findByClientRequest(farmId: string, clientRequestId?: string): Promise<Sale | null> {
+  private findByClientRequest(
+    farmId: string,
+    clientRequestId?: string,
+  ): Promise<Sale | null> {
     if (!clientRequestId) return Promise.resolve(null);
     return this.db.findOne(Sale, { where: { farmId, clientRequestId } });
   }
 
-  private async isConfirmed(m: EntityManager, farmId: string, saleId: string): Promise<boolean> {
+  private async isConfirmed(
+    m: EntityManager,
+    farmId: string,
+    saleId: string,
+  ): Promise<boolean> {
     const n = await m.count(SaleAcknowledgement, {
       where: { farmId, saleId, status: AckStatus.CONFIRMED },
     });
@@ -558,12 +650,17 @@ export class SalesService {
   }
 
   /** Guards must not guess: if Finance cannot answer, the change is refused. */
-  private async requireSummary(farmId: string, id: string): Promise<SaleSettlementSummary> {
+  private async requireSummary(
+    farmId: string,
+    id: string,
+  ): Promise<SaleSettlementSummary> {
     try {
       const s = (await this.settlement.summary(farmId, [id])).get(id);
       if (s) return s;
     } catch (err) {
-      this.logger.warn(`Settlement check failed for sale ${id}: ${String(err)}`);
+      this.logger.warn(
+        `Settlement check failed for sale ${id}: ${String(err)}`,
+      );
     }
     throw new ServiceUnavailableException(
       'Could not check this sale’s payments with Finance. Try again shortly.',
@@ -583,22 +680,192 @@ export class SalesService {
     }
   }
 
+  private async softFulfilment(
+    farmId: string,
+    ids: string[],
+  ): Promise<Map<string, Map<string, number>> | null> {
+    try {
+      return await this.fulfilment.dispatchedBySale(farmId, ids);
+    } catch (err) {
+      this.logger.warn(`Fulfilment unavailable: ${String(err)}`);
+      return null;
+    }
+  }
+
+  /**
+   * Replaces a sale's lines while keeping the identity of lines the caller
+   * kept (by id), because dispatches point at sale line ids. Rules, so goods
+   * already delivered stay consistent with what was sold:
+   *  - a line with goods dispatched cannot be removed;
+   *  - its quantity cannot drop below what has been dispatched;
+   *  - its unit and stock item cannot change.
+   * Everything else (price, description, new lines, unrelated lines) is free.
+   */
+  private async applyLines(
+    tx: EntityManager,
+    farmId: string,
+    saleId: string,
+    next: ResolvedSaleLine[],
+  ): Promise<void> {
+    const existing = await tx.find(SaleLine, { where: { saleId } });
+    const byId = new Map(existing.map((l) => [l.id, l]));
+    for (const l of next) {
+      if (l.id && !byId.has(l.id)) {
+        throw new BadRequestException(
+          `Line ${l.position} does not belong to this sale`,
+        );
+      }
+    }
+    const kept = new Set(next.map((l) => l.id).filter((x): x is string => !!x));
+    const removed = existing.filter((l) => !kept.has(l.id));
+
+    const dispatched = (
+      await this.fulfilment.dispatchedBySale(farmId, [saleId])
+    ).get(saleId);
+    for (const l of removed) {
+      if ((dispatched?.get(l.id) ?? 0) > QTY_TOLERANCE) {
+        throw new ConflictException(
+          `Goods have already been dispatched for "${l.description}", so that line cannot be removed.`,
+        );
+      }
+    }
+    for (const l of next) {
+      const old = l.id ? byId.get(l.id) : undefined;
+      const out = old ? (dispatched?.get(old.id) ?? 0) : 0;
+      if (!old || out <= QTY_TOLERANCE) continue;
+      if (
+        l.unit !== old.unit ||
+        (l.stockItemId ?? null) !== (old.stockItemId ?? null)
+      ) {
+        throw new ConflictException(
+          `"${old.description}" has goods dispatched, so its unit and item cannot change.`,
+        );
+      }
+      if (l.quantity + QTY_TOLERANCE < out) {
+        throw new ConflictException(
+          `${out} ${old.unit} of "${old.description}" have already been dispatched, so the quantity cannot go below that.`,
+        );
+      }
+    }
+
+    if (removed.length > 0)
+      await tx.delete(
+        SaleLine,
+        removed.map((l) => l.id),
+      );
+    // Park the surviving lines out of the way so positions can be rewritten
+    // without tripping the unique (saleId, position) index.
+    await tx.query(
+      `UPDATE sale_lines SET "position" = -"position" - 1000 WHERE "saleId" = $1`,
+      [saleId],
+    );
+    for (const { id: lineId, ...fields } of next) {
+      if (lineId) await tx.update(SaleLine, lineId, fields);
+      else await tx.save(tx.create(SaleLine, { saleId, ...fields }));
+    }
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Used by Dispatch (Dispatch imports Sales, never the other way round)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  /** A sale as Dispatch needs it, without locking. Throws if it does not exist in this farm. */
+  async getSaleForDispatch(
+    farmId: string,
+    saleId: string,
+  ): Promise<SaleForDispatch> {
+    return this.forDispatch(
+      this.db,
+      farmId,
+      await this.assertSaleExists(farmId, saleId),
+    );
+  }
+
+  /**
+   * Dispatch calls this first in its own transaction when it releases goods
+   * for a sale. Taking the Sale row lock serialises dispatches of the same
+   * sale (so over-delivery is judged on the true total) and serialises them
+   * against a sale void. Refuses voided sales.
+   */
+  async lockSaleForDispatch(
+    tx: EntityManager,
+    farmId: string,
+    saleId: string,
+  ): Promise<SaleForDispatch> {
+    const sale = await this.lockSale(tx, farmId, saleId);
+    if (sale.status === SaleStatus.VOIDED) {
+      throw new ConflictException(
+        'This sale is voided, so goods cannot be dispatched for it',
+      );
+    }
+    return this.forDispatch(tx, farmId, sale);
+  }
+
+  /** Lock without the voided check: used when Dispatch reverses a dispatch. */
+  async lockSaleRow(
+    tx: EntityManager,
+    farmId: string,
+    saleId: string,
+  ): Promise<void> {
+    await this.lockSale(tx, farmId, saleId);
+  }
+
+  private async forDispatch(
+    m: EntityManager,
+    farmId: string,
+    sale: Sale,
+  ): Promise<SaleForDispatch> {
+    const [lines, buyer] = await Promise.all([
+      m.find(SaleLine, {
+        where: { saleId: sale.id },
+        order: { position: 'ASC' },
+      }),
+      sale.buyerId
+        ? m.findOne(Buyer, { where: { id: sale.buyerId, farmId } })
+        : Promise.resolve(null),
+    ]);
+    return {
+      id: sale.id,
+      status: sale.status,
+      receiptNumber: sale.receiptNumber,
+      buyerId: sale.buyerId,
+      buyerName: buyer?.name ?? null,
+      buyerPhone: buyer?.phoneNumber ?? null,
+      lines: lines.map((l) => ({
+        id: l.id,
+        position: l.position,
+        description: l.description,
+        quantity: l.quantity,
+        unit: l.unit,
+        stockItemId: l.stockItemId,
+      })),
+    };
+  }
+
   private async enrich(farmId: string, sales: Sale[]): Promise<SaleView[]> {
     if (sales.length === 0) return [];
     const ids = sales.map((s) => s.id);
-    const buyerIds = [...new Set(sales.map((s) => s.buyerId).filter((b): b is string => !!b))];
+    const buyerIds = [
+      ...new Set(sales.map((s) => s.buyerId).filter((b): b is string => !!b)),
+    ];
 
-    const [lines, buyers, confirmed, summaries] = await Promise.all([
-      this.db.find(SaleLine, { where: { saleId: In(ids) }, order: { position: 'ASC' } }),
-      buyerIds.length
-        ? this.db.find(Buyer, { where: { id: In(buyerIds), farmId } })
-        : Promise.resolve([] as Buyer[]),
-      this.db.find(SaleAcknowledgement, {
-        select: { saleId: true },
-        where: { farmId, saleId: In(ids), status: AckStatus.CONFIRMED },
-      }),
-      this.softSummaries(farmId, ids),
-    ]);
+    const [lines, buyers, confirmed, summaries, dispatched] = await Promise.all(
+      [
+        this.db.find(SaleLine, {
+          where: { saleId: In(ids) },
+          order: { position: 'ASC' },
+        }),
+        buyerIds.length
+          ? this.db.find(Buyer, { where: { id: In(buyerIds), farmId } })
+          : Promise.resolve([] as Buyer[]),
+        this.db.find(SaleAcknowledgement, {
+          select: { saleId: true },
+          where: { farmId, saleId: In(ids), status: AckStatus.CONFIRMED },
+        }),
+        this.softSummaries(farmId, ids),
+        this.softFulfilment(farmId, ids),
+      ],
+    );
 
     const linesBySale = new Map<string, SaleLine[]>();
     for (const l of lines) {
@@ -615,6 +882,9 @@ export class SalesService {
       buyerName: s.buyerId ? (buyerName.get(s.buyerId) ?? null) : null,
       termsLocked: lockedIds.has(s.id),
       settlement: summaries.get(s.id) ?? null,
+      fulfilment: dispatched
+        ? computeFulfilment(linesBySale.get(s.id) ?? [], dispatched.get(s.id))
+        : null,
     })) as SaleView[];
   }
 
@@ -623,7 +893,10 @@ export class SalesService {
       const sale = await this.db.findOne(Sale, { where: { id: saleId } });
       if (!sale) return;
       const [lines, buyer] = await Promise.all([
-        this.db.find(SaleLine, { where: { saleId }, order: { position: 'ASC' } }),
+        this.db.find(SaleLine, {
+          where: { saleId },
+          order: { position: 'ASC' },
+        }),
         sale.buyerId
           ? this.db.findOne(Buyer, { where: { id: sale.buyerId } })
           : Promise.resolve(null),
@@ -643,9 +916,10 @@ export class SalesService {
         buyerName: buyer?.name ?? null,
         totalAmount: sale.totalAmount,
         lines: lines.map((l) => ({
+          id: l.id,
           position: l.position,
           description: l.description,
-          eggGradeId: l.eggGradeId,
+          stockItemId: l.stockItemId,
           quantity: l.quantity,
           unit: l.unit,
           unitPrice: l.unitPrice,
@@ -671,7 +945,10 @@ export class SalesService {
     }
   }
 
-  private async snapshot(m: EntityManager, sale: Sale): Promise<Record<string, unknown>> {
+  private async snapshot(
+    m: EntityManager,
+    sale: Sale,
+  ): Promise<Record<string, unknown>> {
     const lines = await m.find(SaleLine, {
       where: { saleId: sale.id },
       order: { position: 'ASC' },
@@ -686,7 +963,9 @@ export class SalesService {
       totalAmount: sale.totalAmount,
       notes: sale.notes,
       lines: lines.map((l) => ({
+        id: l.id,
         description: l.description,
+        stockItemId: l.stockItemId,
         quantity: l.quantity,
         unit: l.unit,
         unitPrice: l.unitPrice,

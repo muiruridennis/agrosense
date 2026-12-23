@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
   ArrayMinSize,
   IsArray,
   IsEnum,
@@ -15,24 +16,19 @@ import { DispatchPurpose } from '../enums/dispatch.enums';
 import { DispatchLineDto } from './dispatch-line.dto';
 
 export class CreateDispatchDto {
-  @Matches(/^\\d{4}-\\d{2}-\\d{2}$/)
+  /** Planned date, YYYY-MM-DD. */
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'dispatchDate must look like 2026-12-18' })
   dispatchDate!: string;
 
   @IsEnum(DispatchPurpose)
   purpose!: DispatchPurpose;
 
+  /** Required for SALE, not allowed otherwise. */
   @IsOptional()
   @IsUUID()
   saleId?: string | null;
 
-  @IsOptional()
-  @IsUUID()
-  buyerId?: string | null;
-
-  @IsOptional()
-  @IsUUID()
-  destinationFarmId?: string | null;
-
+  /** Who receives the goods. For a sale it defaults to the buyer. */
   @IsOptional()
   @IsString()
   @MaxLength(150)
@@ -59,6 +55,7 @@ export class CreateDispatchDto {
 
   @IsArray()
   @ArrayMinSize(1)
+  @ArrayMaxSize(50)
   @ValidateNested({ each: true })
   @Type(() => DispatchLineDto)
   lines!: DispatchLineDto[];

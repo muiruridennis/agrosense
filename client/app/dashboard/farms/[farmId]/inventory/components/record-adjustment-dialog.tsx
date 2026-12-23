@@ -122,7 +122,10 @@ export function RecordAdjustmentDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={onSubmit} className="flex flex-1 flex-col overflow-hidden">
+        <form
+          onSubmit={onSubmit}
+          className="flex flex-1 flex-col overflow-hidden"
+        >
           <div className={`${dialogBodyClass} space-y-6`}>
             <FormSection title="What & when" columns={2}>
               <FormField label="Item">

@@ -28,7 +28,7 @@ import {
 } from "@/lib/schemas/inventory.schemas";
 import { useStockItems, useUpdateStockItem } from "@/lib/hooks/useInventory";
 import { CATEGORY_LABEL } from "@/utils/inventory.utils";
-import { CurrentStock, StockCategory } from "@/types/inventory";
+import { CurrentStock, StockCategory, StockItem } from "@/types/inventory";
 import {
   FormField,
   FormSection,
@@ -59,7 +59,9 @@ export function EditItemDialog({
   // CurrentStock doesn't carry description/notes, so read them from the item
   // itself — otherwise the fields open blank and you can't see what's there.
   const itemsQuery = useStockItems(farmId, undefined, true);
-  const stockItem = itemsQuery.data?.find((i) => i.id === itemId);
+  const stockItem = (itemsQuery.data as StockItem[] | undefined)?.find(
+    (i) => i.id === itemId,
+  );
 
   const defaults = useMemo<UpdateStockItemFormValues>(
     () => ({
@@ -116,7 +118,10 @@ export function EditItemDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={onSubmit} className="flex flex-1 flex-col overflow-hidden">
+        <form
+          onSubmit={onSubmit}
+          className="flex flex-1 flex-col overflow-hidden"
+        >
           <div className={`${dialogBodyClass} space-y-6`}>
             <FormSection title="Identification" columns={3}>
               <FormField

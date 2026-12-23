@@ -23,6 +23,8 @@ import {
   Pill,
   ShieldAlert,
   User,
+  ShoppingBag,
+  Truck,
 } from "lucide-react";
 import { NavTone } from "./sidebar/NavItem";
 
@@ -153,6 +155,26 @@ export const NAVIGATION: NavigationSection[] = [
         icon: Package,
         farmScoped: true,
       },
+      {
+        label: "Usage",
+        href: "/inventory/usage",
+        icon: FileBarChart,
+        isChild: true,
+        farmScoped: true,
+      },
+    ],
+  },
+  {
+    label: "Sales",
+    divider: true,
+    items: [
+      {
+        label: "Sales",
+        href: "/sales",
+        icon: ShoppingBag,
+        tone: "market",
+        farmScoped: true,
+      },
     ],
   },
   {
@@ -192,6 +214,18 @@ export const NAVIGATION: NavigationSection[] = [
         href: "/finance/reports",
         icon: BarChart3,
         isChild: true,
+        farmScoped: true,
+      },
+    ],
+  },
+  {
+    label: "Dispatch",
+    divider: true,
+    items: [
+      {
+        label: "Dispatch",
+        href: "/dispatch",
+        icon: Truck,
         farmScoped: true,
       },
     ],
@@ -238,11 +272,11 @@ export const NAVIGATION: NavigationSection[] = [
         href: "/dashboard/settings/profile",
         icon: User,
       },
-       {
-      label: "Notifications",
-      href: "/dashboard/settings/notifications",
-      icon: Bell,
-    }
+      {
+        label: "Notifications",
+        href: "/dashboard/settings/notifications",
+        icon: Bell,
+      },
     ],
   },
 ];

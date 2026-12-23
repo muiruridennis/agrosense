@@ -1,47 +1,31 @@
 import { Type } from 'class-transformer';
-import {
-  IsNumber,
-  IsOptional,
-  IsString,
-  IsUUID,
-  Max,
-  MaxLength,
-  Min,
-} from 'class-validator';
+import { IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
 
+/** See CreateDispatchLineInput: sale lines send saleLineId + saleQuantity, others send stockItemId + quantity. */
 export class DispatchLineDto {
+  @IsOptional()
   @IsUUID()
-  stockItemId!: string;
+  stockItemId?: string | null;
 
   @IsOptional()
   @IsUUID()
   saleLineId?: string | null;
 
-  @IsString()
-  @MaxLength(150)
-  productNameSnapshot!: string;
-
-  @IsString()
-  @MaxLength(30)
-  unitSnapshot!: string;
-
+  /** In the stock item's own unit (non-sale lines). */
+  @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 3 })
   @Min(0.001)
   @Max(99999999999.999)
-  quantity!: number;
+  quantity?: number | null;
 
+  /** In the sale line's unit, e.g. trays (sale lines). */
   @IsOptional()
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 3 })
   @Min(0.001)
   @Max(99999999999.999)
   saleQuantity?: number | null;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(30)
-  saleUnitSnapshot?: string | null;
 
   @IsOptional()
   @IsString()

@@ -12,9 +12,10 @@ export const SalesEvents = {
 } as const;
 
 export interface SaleChangedLine {
+  id: string;
   position: number;
   description: string;
-  eggGradeId: string | null;
+  stockItemId: string | null;
   quantity: number;
   unit: SaleUnit;
   unitPrice: number;

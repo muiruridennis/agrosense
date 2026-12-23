@@ -11,11 +11,11 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { formatDate, formatMoney, UNIT_SHORT } from "@/utils/inventory.utils";
 import {
-  formatDate,
-  formatMoney,
-  UNIT_SHORT,
-} from "@/utils/inventory.utils";
+  methodLabel,
+  purchasePaymentSummary,
+} from "@/lib/inventory/purchase-payment";
 import { CurrentStock, StockPurchase } from "@/types/inventory";
 import {
   compactDialogClass,
@@ -78,17 +78,17 @@ export function PurchaseDetailDialog({
         <div className={`${dialogBodyClass} space-y-4`}>
           {/* Purchase basics */}
           <Section title="Purchase">
-            <Row label="Purchase date" value={formatDate(purchase.purchaseDate)} />
+            <Row
+              label="Purchase date"
+              value={formatDate(purchase.purchaseDate)}
+            />
             {purchase.deliveryDate && (
               <Row
                 label="Delivery date"
                 value={formatDate(purchase.deliveryDate)}
               />
             )}
-            <Row
-              label="Quantity"
-              value={`${purchase.quantity} ${unitLabel}`}
-            />
+            <Row label="Quantity" value={`${purchase.quantity} ${unitLabel}`} />
             <Row label="Unit cost" value={formatMoney(purchase.costPerUnit)} />
             <Row
               label="Total"
@@ -112,6 +112,9 @@ export function PurchaseDetailDialog({
               />
             </Section>
           )}
+
+          {/* Payment at purchase and credit terms */}
+          <PaymentSection purchase={purchase} />
 
           {/* Supplier + invoice */}
           {(purchase.supplierPhone || purchase.invoiceNumber) && (
@@ -150,17 +153,11 @@ export function PurchaseDetailDialog({
                 <Row label="Smell" value={purchase.qualityCheck.smell} />
               )}
               {typeof purchase.qualityCheck.moisture === "string" && (
-                <Row
-                  label="Moisture"
-                  value={purchase.qualityCheck.moisture}
-                />
+                <Row label="Moisture" value={purchase.qualityCheck.moisture} />
               )}
               {typeof purchase.qualityCheck.notes === "string" &&
                 purchase.qualityCheck.notes.length > 0 && (
-                  <Row
-                    label="Notes"
-                    value={purchase.qualityCheck.notes}
-                  />
+                  <Row label="Notes" value={purchase.qualityCheck.notes} />
                 )}
               {purchase.qualityCheck.passedQC === false && (
                 <p className="rounded-md bg-danger-bg p-2 text-xs text-danger">
@@ -211,7 +208,9 @@ export function PurchaseDetailDialog({
             </Button>
           )}
           {!isVoided && !canVoid && voidBlockedReason && (
-            <p className="mr-auto max-w-xs text-xs text-foreground-subtle">{voidBlockedReason}</p>
+            <p className="mr-auto max-w-xs text-xs text-foreground-subtle">
+              {voidBlockedReason}
+            </p>
           )}
         </DialogFooter>
       </DialogContent>
@@ -252,13 +251,52 @@ function Row({
       <span className="text-foreground-subtle">{label}</span>
       <span
         className={`text-right tabular-nums ${
-          emphasis
-            ? "font-semibold text-foreground"
-            : "text-foreground-muted"
+          emphasis ? "font-semibold text-foreground" : "text-foreground-muted"
         }`}
       >
         {value}
       </span>
     </div>
+  );
+}
+
+function PaymentSection({ purchase }: { purchase: StockPurchase }) {
+  const s = purchasePaymentSummary({
+    totalCost: purchase.totalCost,
+    paidAmount: purchase.paidAmount ?? null,
+    paidDate: purchase.paidDate ?? null,
+    paymentMethod: purchase.paymentMethod ?? null,
+    paymentReference: purchase.paymentReference ?? null,
+    dueDate: purchase.dueDate ?? null,
+  });
+  if (!s.paidAtPurchase && !s.dueDate) return null;
+
+  return (
+    <Section title="Payment">
+      {s.paidAtPurchase && (
+        <>
+          <Row
+            label={s.paidInFull ? "Paid in full" : "Paid at purchase"}
+            value={formatMoney(s.paidAtPurchase.amount)}
+            emphasis
+          />
+          {s.paidAtPurchase.method && (
+            <Row label="Method" value={methodLabel(s.paidAtPurchase.method)} />
+          )}
+          {s.paidAtPurchase.date && (
+            <Row label="Paid on" value={formatDate(s.paidAtPurchase.date)} />
+          )}
+          {s.paidAtPurchase.reference && (
+            <Row label="Reference" value={s.paidAtPurchase.reference} />
+          )}
+        </>
+      )}
+      {s.dueDate && (
+        <Row label="Balance due by" value={formatDate(s.dueDate)} />
+      )}
+      <p className="text-xs text-foreground-subtle">
+        Anything paid after the purchase is recorded in Finance.
+      </p>
+    </Section>
   );
 }

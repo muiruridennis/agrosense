@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCurrentStockItem, useLots } from "@/lib/hooks/useInventory";
+import { usePendingById } from "@/lib/hooks/usePendingStock";
 import { useScope } from "@/lib/hooks/useScope";
 import { useInventoryAccess } from "@/lib/inventory/access";
 
@@ -34,9 +35,12 @@ export default function ItemDetailPage({ params }: Props) {
   // Whether any stock was ever recorded decides what the edit dialog says
   // about units. Shares its cache entry with the Batches tab.
   const lotsQuery = useLots(id, itemId, true);
+  const { byId: pendingById } = usePendingById(id);
 
   const [editOpen, setEditOpen] = useState(false);
-  const [deactivateMode, setDeactivateMode] = useState<"deactivate" | "reactivate" | null>(null);
+  const [deactivateMode, setDeactivateMode] = useState<
+    "deactivate" | "reactivate" | null
+  >(null);
   const [purchaseOpen, setPurchaseOpen] = useState(false);
   const [consumeOpen, setConsumeOpen] = useState(false);
   const [adjustOpen, setAdjustOpen] = useState(false);
@@ -81,6 +85,7 @@ export default function ItemDetailPage({ params }: Props) {
         <>
           <ItemHeader
             item={item}
+            pending={pendingById.get(item.itemId)}
             access={access}
             onEdit={() => setEditOpen(true)}
             onDeactivate={() => setDeactivateMode("deactivate")}

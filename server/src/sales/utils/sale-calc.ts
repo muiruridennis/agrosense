@@ -4,18 +4,25 @@ import { round2, round4 } from './sales.utils';
 
 export const MAX_SALE_LINES = 50;
 
+/** Quantities are stored to 3 decimals; differences below this are rounding. */
+export const QTY_TOLERANCE = 0.0005;
+
 export interface SaleLineInput {
+  /** Existing line to keep (edits only). */
+  id?: string | null;
   description: string;
   quantity: number;
   unit: SaleUnit;
   unitPrice: number;
-  eggGradeId?: string | null;
+  stockItemId?: string | null;
 }
 
 export interface ResolvedSaleLine {
+  /** The existing line this one keeps, or null for a new line. */
+  id: string | null;
   position: number;
   description: string;
-  eggGradeId: string | null;
+  stockItemId: string | null;
   quantity: number;
   unit: SaleUnit;
   unitPrice: number;
@@ -51,15 +58,21 @@ export function resolveLines(
     }
     const unitPrice = round4(l.unitPrice);
     return {
+      id: l.id ?? null,
       position: n,
       description,
-      eggGradeId: l.eggGradeId ?? null,
+      stockItemId: l.stockItemId ?? null,
       quantity: l.quantity,
       unit: l.unit,
       unitPrice,
       lineTotal: round2(l.quantity * unitPrice),
     };
   });
+
+  const ids = lines.map((l) => l.id).filter((x): x is string => !!x);
+  if (new Set(ids).size !== ids.length) {
+    throw new BadRequestException('The same line appears twice');
+  }
 
   const total = round2(lines.reduce((sum, l) => sum + l.lineTotal, 0));
   if (!(total > 0)) throw new BadRequestException('Total must be greater than zero');
